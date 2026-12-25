@@ -90,6 +90,10 @@ function GlobalCSS() {
       ::-webkit-scrollbar { display: none; }
 
       .full { min-height: 100vh; min-height: 100dvh; }
+      /* Anything that scrolls. What's in it is always a hair taller than its room, so it gives
+         at both ends and springs back, even when it all fits */
+      .roll { overflow-y: auto; overflow-x: hidden; overscroll-behavior-y: contain; -webkit-overflow-scrolling: touch; }
+      .fill { min-height: calc(100% + 2px); touch-action: pan-y; }
       .screen { height: 100vh; height: 100dvh; }
       .num { font-variant-numeric: tabular-nums; }
       .d { font-family: ${FONT_NUM}; font-weight: 900; line-height: 0.95; letter-spacing: -0.004em; font-variant-numeric: tabular-nums; }
@@ -115,7 +119,6 @@ function GlobalCSS() {
       @keyframes tabL { from { opacity: 0; transform: translateX(-34px); } }
       @keyframes fromR { from { opacity: 0; transform: translateX(56px); } }
       @keyframes fromL { from { opacity: 0; transform: translateX(-56px); } }
-      @keyframes reveal { from { clip-path: circle(0% at 50% 92%); } to { clip-path: circle(150% at 50% 92%); } }
       .fade { animation: fadeIn 180ms ease backwards; }
       .rise { animation: rise 420ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
       .sheet-up { animation: sheetUp 320ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
@@ -124,9 +127,10 @@ function GlobalCSS() {
       .tab-l { animation: tabL 340ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
       .from-r { animation: fromR 300ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
       .from-l { animation: fromL 300ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
-      .reveal { animation: reveal 620ms cubic-bezier(0.4, 0, 0.1, 1) backwards; }
       @keyframes flood { from { clip-path: circle(0px at var(--x) var(--y)); } to { clip-path: circle(150% at var(--x) var(--y)); } }
       @keyframes up { from { transform: translateY(115%); } }
+      @keyframes fold { from { clip-path: inset(0px 0px 0px 0px round 0px); } to { clip-path: inset(var(--t) var(--r) var(--b) var(--l) round 15px); } }
+      @keyframes tuck { from { transform: translate(var(--x0), var(--y0)); } to { transform: translate(var(--x1), var(--y1)) scale(var(--k)); } }
       @keyframes rollIn { from { transform: translateX(120vw); } }
       .flood { animation: flood 640ms cubic-bezier(0.5, 0, 0.15, 1) backwards; }
       .up { display: block; animation: up 760ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
@@ -142,12 +146,16 @@ function GlobalCSS() {
       @keyframes vtOutL { to { transform: translateX(-28%); filter: brightness(0.86); } }
       @keyframes vtInL { from { transform: translateX(-28%); filter: brightness(0.86); } }
       @keyframes vtOutR { to { transform: translateX(100%); } }
+      @keyframes vtDown { to { transform: translateY(100%); } }
+      @keyframes vtUnder { from { transform: scale(0.95); filter: brightness(0.9); } }
       ::view-transition-group(root) { animation-duration: 340ms; }
       ::view-transition-old(root), ::view-transition-new(root) { mix-blend-mode: normal; animation-duration: 340ms; animation-timing-function: cubic-bezier(0.22, 0.9, 0.24, 1); animation-fill-mode: both; }
       [data-nav="push"]::view-transition-old(root) { animation-name: vtOutL; }
       [data-nav="push"]::view-transition-new(root) { animation-name: vtInR; }
       [data-nav="pop"]::view-transition-old(root) { animation-name: vtOutR; z-index: 2; }
       [data-nav="pop"]::view-transition-new(root) { animation-name: vtInL; z-index: 1; }
+      [data-nav="down"]::view-transition-old(root) { animation-name: vtDown; z-index: 2; border-radius: 34px 34px 0 0; overflow: clip; box-shadow: 0 -10px 44px rgba(12,14,17,0.2); }
+      [data-nav="down"]::view-transition-new(root) { animation-name: vtUnder; z-index: 1; }
 
       @media (prefers-reduced-motion: reduce) {
         *, *::before, *::after { animation-duration: 0.01ms !important; animation-delay: 0ms !important; transition-duration: 0.01ms !important; }
@@ -1882,14 +1890,16 @@ function liftDiff(work, prev) {
   return up > down ? { dir: 1, text: `${plural(up, "set")} up` } : down > up ? { dir: -1, text: `${plural(down, "set")} down` } : { dir: 0, text: "Same" };
 }
 
-// How many working sets beat the same one last time, out of how many there were to beat
-const beatOf = (work, prev) => { const both = work.filter((s, i) => prev[i]); return [both.filter((s, i) => setDiff(s, prev[i]).dir > 0).length, both.length]; };
+// How many working sets beat the same one last time, out of how many there were to beat,
+// and how many came in under it
+const beatOf = (work, prev) => { const dirs = work.filter((s, i) => prev[i]).map((s, i) => setDiff(s, prev[i]).dir); return [dirs.filter(d => d > 0).length, dirs.length, dirs.filter(d => d < 0).length]; };
 
 // Everything worth knowing about each session, worked out in one pass from the
 // first workout to the latest. Map of session id → { lifts, prs, beat, compared, back }:
 //   lifts         [{ name, bw, best, diff }], the best set and how the lift compares with last time
 //   prs           the records it broke
 //   beat/compared how many sets beat the same set last time, out of how many
+//   under         how many came in below it
 //   back          weeks since any of its lifts were last done, if that's three or more
 let FACTS = { history: null };
 function factsFor(history) {
@@ -1897,7 +1907,7 @@ function factsFor(history) {
   const byId = new Map(), seen = new Map();
   for (const w of [...history].sort((x, y) => x.startedAt - y.startedAt)) {
     const bwLb = w.bodyweight || CURRENT_BW;
-    const out = { lifts: [], prs: [], beat: 0, compared: 0, back: 0 };
+    const out = { lifts: [], prs: [], beat: 0, compared: 0, under: 0, back: 0 };
     let gap = Infinity;
     for (const ex of w.exercises || []) {
       const bw = exIsBW(ex);
@@ -1915,9 +1925,10 @@ function factsFor(history) {
       if (pr) out.prs.push(pr);
       if (L) {
         gap = Math.min(gap, w.startedAt - L.t);
-        const [beat, of] = beatOf(work, L.lastWork);
+        const [beat, of, under] = beatOf(work, L.lastWork);
         out.beat += beat;
         out.compared += of;
+        out.under += under;
       }
       out.lifts.push({ name: ex.name, bw, best: { weight: best.weight, reps: best.reps }, diff: L ? liftDiff(work, L.lastWork) : null });
       const all = [...(L ? L.all : []), ...work.map(s => ({ w: Number(s.weight) || 0, r: Number(s.reps), e: e1rm(e1rmLoad(s, bw, bwLb), s.reps) }))];
@@ -1929,7 +1940,7 @@ function factsFor(history) {
   FACTS = { history, bw: CURRENT_BW, byId };
   return byId;
 }
-const NO_FACTS = { lifts: [], prs: [], beat: 0, compared: 0, back: 0 };
+const NO_FACTS = { lifts: [], prs: [], beat: 0, compared: 0, under: 0, back: 0 };
 // "9 of 24 sets beat last time". After time off the weights are lighter on purpose, so say that instead.
 const beatLine = f => (!f.compared ? "" : !f.beat && f.back ? `First time back on these lifts in ${f.back} weeks` : `${f.beat} of ${f.compared} sets beat last time`);
 
@@ -2053,15 +2064,83 @@ function haptic() {
 }
 const calmMotion = () => { try { return window.matchMedia("(prefers-reduced-motion: reduce)").matches; } catch { return false; } };
 
-// Slides between screens like a native app ("push" deeper, "pop" back), landing
-// at scroll position y. Browsers without view transitions just switch.
+// Every page scrolls in a box of its own (see .roll), so it gives at both ends wherever the
+// app is running. Opened from the Home Screen the page itself scrolls instead: the phone
+// does the same there, and a tap on the clock still goes to the top.
+const INSTALLED = typeof navigator !== "undefined" && navigator.standalone === true;
+const pageBox = () => (!INSTALLED && document.querySelector("[data-page]")) || document.scrollingElement || document.documentElement;
+const pageY = () => Math.max(0, pageBox().scrollTop);
+const pageTo = (y, smooth) => pageBox().scrollTo({ top: y, behavior: smooth ? "smooth" : "auto" });
+const Page = ({ own, children }) => (INSTALLED || own ? <div className="full">{children}</div> : <div data-page="" className="roll screen"><div className="fill">{children}</div></div>);
+
+// How far something gives when it's pulled past its end: less the further you go, by the
+// same rule the phone uses
+const give = (d, room = window.innerHeight) => Math.sign(d) * room * (1 - 1 / ((Math.abs(d) * 0.55) / room + 1));
+const SPRING = "cubic-bezier(0.2, 0.9, 0.25, 1)"; // letting go of it
+
+// Lets a panel be pulled from anywhere on it. Down, it follows your finger, and far enough
+// or with a flick it goes away. Up, it gives and springs back. A list in it scrolls first.
+function usePull(panel, onAway, far = 110) {
+  const away = useRef(onAway);
+  away.current = onAway;
+  useEffect(() => {
+    const el = panel.current;
+    if (!el) return;
+    el.dataset.pull = "";
+    let d = null, y = 0, ease = "", t = 0;
+    const put = v => { y = v; el.style.transform = `translateY(${v}px)`; };
+    const start = e => {
+      const f = e.touches[0], l = e.target.closest(".roll");
+      d = e.touches.length === 1 ? { x: f.clientX, y: f.clientY, from: f.clientY, list: el.contains(l) ? l : null, on: false, v: 0, last: f.clientY, at: performance.now() } : null;
+    };
+    const move = e => {
+      if (!d) return;
+      const f = e.touches[0], dx = f.clientX - d.x, dy = f.clientY - d.y, now = performance.now();
+      if (!d.on) {
+        if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+        const l = d.list, long = l && l.scrollHeight - l.clientHeight > 2;
+        if (!e.cancelable || rowSliding || Math.abs(dx) >= Math.abs(dy) || (long && (dy < 0 || l.scrollTop > 1))) { d = null; return; }
+        d.on = true;
+        d.y = f.clientY;
+        clearTimeout(t);
+        if (!ease) ease = el.style.transition || "none";
+        Object.assign(el.style, { animation: "none", transition: "none" });
+      }
+      e.preventDefault();
+      d.v = d.v * 0.5 + ((f.clientY - d.last) / Math.max(1, now - d.at)) * 0.5; // smoothed px/ms
+      d.last = f.clientY;
+      d.at = now;
+      const by = f.clientY - d.y;
+      put(by > 0 ? by : give(by));
+    };
+    const end = () => {
+      const was = d;
+      d = null;
+      if (!was || !was.on) return;
+      const v = performance.now() - was.at > 80 ? 0 : was.v, back = () => { el.style.transition = ease === "none" ? "" : ease; ease = ""; };
+      if ((y > far && v > -0.15) || (v > 0.55 && was.last - was.from > 24)) { back(); away.current(); return; }
+      el.style.transition = `transform 440ms ${SPRING}`;
+      put(0);
+      t = setTimeout(back, 450);
+    };
+    el.addEventListener("touchstart", start, { passive: true });
+    el.addEventListener("touchmove", move, { passive: false });
+    el.addEventListener("touchend", end);
+    el.addEventListener("touchcancel", end);
+    return () => { clearTimeout(t); el.removeEventListener("touchstart", start); el.removeEventListener("touchmove", move); el.removeEventListener("touchend", end); el.removeEventListener("touchcancel", end); };
+  }, []);
+}
+const Pulled = ({ box, onAway, ...rest }) => { usePull(box, onAway, 60); return <div ref={box} {...rest} />; };
+
+// Slides between screens like a native app ("push" deeper, "pop" back, "down" to put a
+// finished page away), landing at scroll position y. Browsers without view transitions just switch.
 // App calls slide.commit once the new screen is in the page.
 function slide(dir, fn, y = 0) {
   const swap = () => new Promise(res => {
     const finish = () => {
       if (slide.commit !== finish) { res(); return; }
       slide.commit = null;
-      window.scrollTo(0, y);
+      pageTo(y);
       res();
     };
     slide.commit = finish;
@@ -2157,7 +2236,7 @@ const center = { display: "flex", alignItems: "center", justifyContent: "center"
 const cap = s => s.replace(/^./, ch => ch.toUpperCase());
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many || `${one}s`}`;
 
-// Sheets slide away when closed, and can be dragged down by their top edge.
+// Sheets slide away when closed, and can be pulled down from anywhere on them.
 // The page behind stays put while any sheet is open.
 let sheetsOpen = 0;
 function useStillPage() {
@@ -2170,7 +2249,7 @@ function useStillPage() {
 }
 function useSheet(onClose) {
   useStillPage();
-  const panel = useRef(null), back = useRef(null), drag = useRef(null), closing = useRef(false);
+  const panel = useRef(null), back = useRef(null), closing = useRef(false);
   const close = then => { // `then` runs once it's out of the way
     if (closing.current) return;
     closing.current = true;
@@ -2180,44 +2259,37 @@ function useSheet(onClose) {
     if (back.current) Object.assign(back.current.style, { transition: "opacity 220ms ease", opacity: "0" });
     setTimeout(gone, 200);
   };
-  const end = e => {
-    const d = drag.current;
-    drag.current = null;
-    if (!d || !panel.current) return;
-    const dy = e.type === "pointercancel" ? 0 : e.clientY - d.y;
-    if (dy > 110 || (dy > 24 && dy / Math.max(1, performance.now() - d.t) > 0.6)) close();
-    else Object.assign(panel.current.style, { transition: `transform 280ms ${EASE}`, transform: "translateY(0)" });
-  };
-  const grab = {
-    onPointerDown: e => {
-      if (closing.current || !panel.current || e.target.closest("button")) return;
-      drag.current = { y: e.clientY, t: performance.now() };
-      try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
-      Object.assign(panel.current.style, { animation: "none", transition: "none" });
-    },
-    onPointerMove: e => { if (drag.current && panel.current) panel.current.style.transform = `translateY(${Math.max(0, e.clientY - drag.current.y)}px)`; },
-    onPointerUp: end, onPointerCancel: end,
-  };
+  usePull(panel, close);
   useEffect(() => {
     const onKey = e => { if (e.key === "Escape") close(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  return { panel, back, close, grab };
+  return { panel, back, close };
 }
 const Grabber = ({ color = c.line }) => <div aria-hidden="true" style={{ width: 38, height: 5, borderRadius: 3, background: color, margin: "0 auto" }} />;
 
 // A sheet for reading and picking. The children can be a function, to be given the way to
 // close it.
 function Sheet({ title, sub, onClose, children, z = 900, still, flush }) {
-  const s = useSheet(onClose);
+  const s = useSheet(onClose), list = useRef(null);
+  // When it all fits there's nothing for the phone to scroll, so the sheet moves as one
+  useEffect(() => {
+    const el = list.current, f = () => { el.style.touchAction = el.scrollHeight - el.clientHeight > 2 ? "auto" : "none"; };
+    f();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(f);
+    ro.observe(el);
+    ro.observe(el.firstChild);
+    return () => ro.disconnect();
+  }, []);
   return (
     <div ref={s.back} className={still ? undefined : "fade"} onClick={s.close} style={{ position: "fixed", inset: 0, zIndex: z, background: "rgba(12,14,17,0.42)", display: "flex", alignItems: "flex-end", touchAction: "none" }}>
       <div
         ref={s.panel} role="dialog" aria-modal="true" aria-label={title} className={`sheet-up${still ? " no-enter" : ""}`} onClick={e => e.stopPropagation()}
-        style={{ position: "relative", width: "100%", maxWidth: 480, margin: "0 auto", maxHeight: "92vh", display: "flex", flexDirection: "column", overflow: "hidden", background: c.bg, borderRadius: "30px 30px 0 0", boxShadow: "var(--sheet)", touchAction: "auto" }}
+        style={{ position: "relative", width: "100%", maxWidth: 480, margin: "0 auto", maxHeight: "92vh", display: "flex", flexDirection: "column", overflow: "hidden", background: c.bg, borderRadius: "30px 30px 0 0", boxShadow: `var(--sheet), 0 200px 0 ${c.bg}`, touchAction: "none" }}
       >
-        <div {...s.grab} style={{ touchAction: "none", flexShrink: 0, paddingTop: 9 }}>
+        <div style={{ flexShrink: 0, paddingTop: 9 }}>
           <Grabber />
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "10px 16px 14px 22px" }}>
             <div style={{ minWidth: 0 }}>
@@ -2227,7 +2299,7 @@ function Sheet({ title, sub, onClose, children, z = 900, still, flush }) {
             <RoundBtn label="Close" onClick={s.close} size={36} lift><X size={18} strokeWidth={2.6} /></RoundBtn>
           </div>
         </div>
-        <div style={{ overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", padding: `0 ${flush ? 0 : 16}px calc(env(safe-area-inset-bottom) + 22px)` }}>{typeof children === "function" ? children(s.close) : children}</div>
+        <div ref={list} className="roll"><div style={{ display: "flow-root", padding: `0 ${flush ? 0 : 16}px calc(env(safe-area-inset-bottom) + 22px)` }}>{typeof children === "function" ? children(s.close) : children}</div></div>
       </div>
     </div>
   );
@@ -2241,8 +2313,8 @@ function Menu({ title, message, actions, onDismiss, plain, tone = PROG }) {
   const primary = main.findIndex(x => x.variant !== "danger");
   return (
     <div ref={s.back} className="fade" onClick={s.close} style={{ position: "fixed", inset: 0, zIndex: 999, background: "rgba(12,14,17,0.42)", display: "flex", alignItems: "flex-end", justifyContent: "center", padding: "0 10px calc(env(safe-area-inset-bottom) + 10px)", touchAction: "none" }}>
-      <div ref={s.panel} role="dialog" aria-modal="true" aria-label={title || "Options"} className="sheet-up" onClick={e => e.stopPropagation()} style={{ width: "100%", maxWidth: 460, background: c.surface, borderRadius: 30, boxShadow: "var(--sheet)", padding: "9px 12px 12px" }}>
-        <div {...s.grab} style={{ touchAction: "none", padding: "0 10px 14px" }}>
+      <div ref={s.panel} role="dialog" aria-modal="true" aria-label={title || "Options"} className="sheet-up" onClick={e => e.stopPropagation()} style={{ width: "100%", maxWidth: 460, background: c.surface, borderRadius: 30, boxShadow: "var(--sheet)", padding: "9px 12px 12px", touchAction: "none" }}>
+        <div style={{ padding: "0 10px 14px" }}>
           <Grabber />
           {title ? <div style={{ fontSize: 20, fontWeight: 700, letterSpacing: "-0.02em", marginTop: 16 }}>{title}</div> : null}
           {message ? <div style={{ fontSize: 15, color: c.ink2, marginTop: 5, lineHeight: 1.45 }}>{message}</div> : null}
@@ -2423,10 +2495,10 @@ const PageHead = ({ title, sub, size = 32, children }) => (
 function usePast(y) {
   const [past, setPast] = useState(false);
   useEffect(() => {
-    const f = () => { if (!SWIPE_LIFTED) setPast(window.scrollY > y); };
+    const f = () => { if (!SWIPE_LIFTED) setPast(pageY() > y); }, how = { capture: true, passive: true };
     f();
-    window.addEventListener("scroll", f, { passive: true });
-    return () => window.removeEventListener("scroll", f);
+    window.addEventListener("scroll", f, how);
+    return () => window.removeEventListener("scroll", f, how);
   }, [y]);
   return past;
 }
@@ -2573,29 +2645,27 @@ function SetGrid({ rows, tail, lead = 100, onPick, first }) {
 }
 
 // Three columns used all over the app: what it is, a number to compare with, and the
-// number that matters. Sits on a card, or on a day's color (tone). A trophy is a record.
-function NumberTable({ rows, heads, tone, onPick, more, onMore }) {
-  const line = `1px solid ${tone ? a(tone.on, 19) : c.hair}`, soft = tone ? { opacity: 0.82 } : { color: c.ink3 };
-  const narrow = window.innerWidth < 400;
-  const pad = { padding: tone ? 0 : "0 16px" }, end = { justifySelf: "end", whiteSpace: "nowrap" };
+// number that matters. A trophy is a record.
+function NumberTable({ rows, heads, onPick, more, onMore }) {
+  const line = `1px solid ${c.hair}`, narrow = window.innerWidth < 400, pad = { padding: "0 16px" }, end = { justifySelf: "end", whiteSpace: "nowrap" };
   return (
     <div className="nt num">
-      <div aria-hidden="true" style={{ ...pad, height: tone ? 26 : 36, fontSize: 13, ...soft }}><span /><span style={end}>{heads[0]}</span><span style={end}>{heads[1]}</span></div>
+      <div aria-hidden="true" style={{ ...pad, height: 36, fontSize: 13, color: c.ink3 }}><span /><span style={end}>{heads[0]}</span><span style={end}>{heads[1]}</span></div>
       {rows.map(r => {
         const inner = (
           <>
             <span style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-              <span className="clip" style={{ fontSize: tone && !narrow ? 17 : 16, fontWeight: 600, letterSpacing: "-0.015em" }}>{r.name}</span>
-              {r.pr ? <span role="img" aria-label="record" style={{ display: "flex", flexShrink: 0, color: tone ? "inherit" : c.good }}><Trophy size={narrow ? 14 : 16} strokeWidth={2.4} /></span> : null}
+              <span className="clip" style={{ fontSize: 16, fontWeight: 600, letterSpacing: "-0.015em" }}>{r.name}</span>
+              {r.pr ? <span role="img" aria-label="record" style={{ display: "flex", flexShrink: 0, color: c.good }}><Trophy size={narrow ? 14 : 16} strokeWidth={2.4} /></span> : null}
             </span>
-            <span style={{ ...end, fontSize: narrow ? 14 : 15, ...soft, ...(r.up && !tone ? { color: c.good, fontWeight: 650 } : r.up ? { opacity: 1, fontWeight: 650 } : null) }}>{r.mid}</span>
+            <span style={{ ...end, fontSize: narrow ? 14 : 15, color: r.up ? c.good : c.ink3, fontWeight: r.up ? 650 : undefined }}>{r.mid}</span>
             <span className="d" style={{ ...end, fontSize: narrow ? 22 : 25, color: r.color }}>{r.big}</span>
           </>
         );
-        const css = { ...pad, height: tone ? 43 : 52, borderTop: line };
+        const css = { ...pad, height: 52, borderTop: line };
         return onPick ? <button key={r.key || r.name} onClick={() => onPick(r.key || r.name)} className="tap" style={css}>{inner}</button> : <div key={r.key || r.name} style={css}>{inner}</div>;
       })}
-      {more ? <button onClick={onMore} className="tap" style={{ ...pad, display: "flex", alignItems: "center", justifyContent: "space-between", height: tone ? 43 : 50, borderTop: line, fontSize: tone ? 17 : 16, fontWeight: 600 }}>{more}<ChevronRight size={18} strokeWidth={2.4} style={{ opacity: 0.8 }} /></button> : null}
+      {more ? <button onClick={onMore} className="tap" style={{ ...pad, display: "flex", alignItems: "center", justifyContent: "space-between", height: 50, borderTop: line, fontSize: 16, fontWeight: 600 }}>{more}<ChevronRight size={18} strokeWidth={2.4} style={{ opacity: 0.8 }} /></button> : null}
     </div>
   );
 }
@@ -2621,8 +2691,8 @@ function CopyBtn({ getText, label = "Copy for Claude", kind = "soft", tone, styl
 // - The settle is a critically damped spring that starts at the finger's
 //   release velocity, so there's no speed jump when you let go.
 // - Interruptible: touch the page mid-animation and you catch it again.
-// Page is lifted into a viewport-sized layer while dragging so it can move on
-// the GPU; every frame is transform/opacity only.
+// The page is a screen-sized layer, or lifted into one when the document is what scrolls, so
+// it can move on the GPU; every frame is transform/opacity only.
 let SWIPE_LIFTED = false; // true while the page is lifted for a swipe
 
 function SwipeBack({ onBack, underRef, children }) {
@@ -2664,12 +2734,12 @@ function SwipeBack({ onBack, underRef, children }) {
       if (lifted) return;
       lifted = true;
       SWIPE_LIFTED = true;
-      savedY = window.scrollY;
-      Object.assign(el.style, {
-        position: "fixed", top: "0", left: "0", right: "0", bottom: "0",
-        overflow: "hidden", willChange: "transform",
-      });
-      el.scrollTop = savedY;
+      el.style.willChange = "transform";
+      if (INSTALLED) {
+        savedY = window.scrollY;
+        Object.assign(el.style, { position: "fixed", top: "0", left: "0", right: "0", bottom: "0", overflow: "hidden" });
+        el.scrollTop = savedY;
+      }
       const b = under();
       if (b) Object.assign(b.u.style, { visibility: "visible", willChange: "transform" });
       paint();
@@ -2681,7 +2751,7 @@ function SwipeBack({ onBack, underRef, children }) {
         position: "", top: "", left: "", right: "", bottom: "",
         overflow: "", willChange: "", transform: "",
       });
-      window.scrollTo(0, savedY);
+      if (INSTALLED) window.scrollTo(0, savedY);
       SWIPE_LIFTED = false;
       const b = under();
       if (b) Object.assign(b.u.style, { visibility: "hidden", willChange: "", transform: "" });
@@ -2730,7 +2800,7 @@ function SwipeBack({ onBack, underRef, children }) {
         drag = { x0: t.clientX - x, y0: t.clientY, lock: "x", lastX: t.clientX, lastT: performance.now(), v: 0 };
         return;
       }
-      if (t.clientX > EDGE || document.querySelector(".sheet-up, .reveal")) return;
+      if (t.clientX > EDGE || document.querySelector('[aria-modal="true"]')) return;
       drag = { x0: t.clientX, y0: t.clientY, lock: null, lastX: t.clientX, lastT: performance.now(), v: 0 };
     }
     function move(e) {
@@ -3068,13 +3138,32 @@ function Clock({ w }) {
   return <>{fmtClock(clockOf(w))}</>;
 }
 
+// A week as seven tiles, each in the color of what you did. `fresh` pops in as you get to it.
+function WeekTiles({ history, mon, onOpen, fresh }) {
+  const [box, seen] = useSeen(), today = mondayOfDay(Date.now());
+  return (
+    <div ref={box} style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 6 }}>
+      {Array.from({ length: 7 }, (_, i) => {
+        const s = addDays(mon, i).getTime(), e = addDays(mon, i + 1).getTime(), on = w => w.startedAt >= s && w.startedAt < e;
+        const w = history.find(x => x.id === fresh && on(x)) || history.find(on), d = w ? findDay(w.dayId) : null, now = s === today;
+        const box = { ...center, width: "100%", height: 50, borderRadius: 13, fontSize: 12, fontWeight: 700 }, fill = d ? { background: d.color, color: d.on } : null;
+        return (
+          <div key={i}>
+            <div style={{ borderRadius: 13, background: c.sunken, boxShadow: now && !d ? `inset 0 0 0 2px ${c.ink3}` : "none" }}>
+              {!d ? <div style={box} /> : onOpen ? <button onClick={() => onOpen(w)} aria-label={`${d.label}, ${fmtLong(w.startedAt)}`} className="tap" style={{ ...box, ...fill }}>{d.label}</button>
+                : <div key={String(seen)} className={w.id === fresh && seen ? "pop" : undefined} style={{ ...box, ...fill, visibility: w.id === fresh && !seen ? "hidden" : "visible", animationDelay: "240ms" }}>{d.label}</div>}
+            </div>
+            <div style={{ textAlign: "center", fontSize: 13, fontWeight: now ? 700 : 500, marginTop: 7, color: now ? c.ink : c.ink3 }}>{"MTWTFSS"[i]}</div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function WeekCard({ history, target, onTargetChange, onOpenSession, active }) {
   const [edit, setEdit] = useState(false);
-  const mon = mondayOf(Date.now()), today = (new Date().getDay() + 6) % 7;
-  const days = Array.from({ length: 7 }, (_, i) => {
-    const s = addDays(mon, i).getTime(), e = addDays(mon, i + 1).getTime();
-    return history.find(w => w.startedAt >= s && w.startedAt < e) || null;
-  });
+  const mon = mondayOf(Date.now());
   const n = sessionsBetween(history, mon, addDays(mon, 7));
   const streak = weekStreak(history, target), risk = streakAtRisk(history, target);
   const line = n >= target
@@ -3086,18 +3175,7 @@ function WeekCard({ history, target, onTargetChange, onOpenSession, active }) {
     <>
       <H2 aside={`${n} of ${target}`} onAside={() => setEdit(true)}>This week</H2>
       <div className="card" style={{ margin: "0 16px", padding: "16px 14px 15px" }}>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 6 }}>
-          {days.map((w, i) => {
-            const d = w ? findDay(w.dayId) : null;
-            const box = { ...center, width: "100%", height: 50, borderRadius: 13, fontSize: 12, fontWeight: 700, background: d ? d.color : c.sunken, color: d ? d.on : c.ink4, boxShadow: i === today && !d ? `inset 0 0 0 2px ${c.ink3}` : "none" };
-            return (
-              <div key={i}>
-                {d ? <button onClick={() => onOpenSession(w)} aria-label={`${d.label}, ${fmtLong(w.startedAt)}`} className="tap" style={box}>{d.label}</button> : <div style={box} />}
-                <div style={{ textAlign: "center", fontSize: 13, fontWeight: i === today ? 700 : 500, marginTop: 7, color: i === today ? c.ink : c.ink3 }}>{"MTWTFSS"[i]}</div>
-              </div>
-            );
-          })}
-        </div>
+        <WeekTiles history={history} mon={mon} onOpen={onOpenSession} />
         <div style={{ fontSize: 15, color: c.ink2, margin: "13px 4px 0" }}>{line}</div>
       </div>
       {edit ? (
@@ -3281,7 +3359,7 @@ function TabBar({ tab, onSwitch, active, rest, onResume }) {
     <nav aria-label="Main" style={{ position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 200, padding: "0 16px max(12px, calc(env(safe-area-inset-bottom) - 6px))", pointerEvents: "none" }}>
       <div style={{ maxWidth: 448, margin: "0 auto", display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
         {active && tab !== "home" ? <ResumeBar active={active} rest={rest} onResume={onResume} /> : null}
-        <div ref={bar} {...drag} style={{ position: "relative", pointerEvents: "auto", display: "flex", padding: 5, borderRadius: 99, background: "var(--bar)", backdropFilter: "blur(24px) saturate(1.8)", WebkitBackdropFilter: "blur(24px) saturate(1.8)", boxShadow: "var(--float)", touchAction: "none" }}>
+        <div ref={bar} {...drag} style={{ position: "relative", pointerEvents: "auto", display: "flex", padding: 5, borderRadius: 99, background: "var(--bar)", backdropFilter: "blur(24px) saturate(1.8)", WebkitBackdropFilter: "blur(24px) saturate(1.8)", boxShadow: "var(--float)", touchAction: "pan-y" }}>
           <span ref={pill} aria-hidden="true" style={{ position: "absolute", top: 5, left: 5, width: TAB_W, height: 54, borderRadius: 99, background: a(c.ink, 9), transform: `translateX(${x.current}px)`, willChange: "transform" }} />
           {TABS.map(([id, label, Icon], i) => (
             <button key={id} onClick={() => { if (!bar.current.dataset.slid) go(i); }} aria-current={tab === id ? "page" : undefined} className="tap" style={{ ...center, position: "relative", flexDirection: "column", gap: 3, width: TAB_W, height: 54, borderRadius: 99, color: on === i ? c.ink : c.ink3, transition: "color 220ms ease, transform 180ms cubic-bezier(0.2, 0.8, 0.3, 1)" }}>
@@ -3375,8 +3453,6 @@ function WorkoutScreen({
   const ei = Math.min(cur, Math.max(0, list.length - 1));
   const ex = list[ei] || null;
 
-  // The page itself never scrolls here, so don't let it bounce
-  useEffect(() => { const s = document.documentElement.style; s.overscrollBehavior = "none"; return () => { s.overscrollBehavior = ""; }; }, []);
   // Keep the screen awake while you're training
   useEffect(() => {
     if (!live) return;
@@ -3574,8 +3650,8 @@ function WorkoutScreen({
   const flat = i => { const w = shown(i).weight; return w === "" && !bw ? "0" : fmtSetShort(w, bw); };
   const face = i => { const w = shown(i).weight; return bw ? (Number(w) > 0 ? `+${w}` : "BW") : w; };
   const digits = ex ? Math.max(bw ? 1 : 2, ...ids.map((_, i) => (String(face(i)).match(/\d+/) || [""])[0].length)) : 2;
-  const arrow = window.innerWidth < 400 ? 38 : 46, roomW = (Math.min(480, window.innerWidth) - 68) * 0.545 - 2 * arrow;
-  const size = Math.min(44, Math.floor(roomW / ((bw ? 0.46 : 0) + 0.51 * digits + 0.81)));
+  const arrow = window.innerWidth < 400 ? 38 : 46, roomW = (Math.min(480, window.innerWidth) - 60) * 0.541 - 2 * arrow - 16;
+  const size = Math.min(38, Math.floor(roomW / ((bw ? 0.46 : 0) + 0.51 * digits + 0.81)));
   const wide = ex ? Math.max(...ids.map((_, i) => emsOf(flat(i)))) : 0;
 
   // The number pad comes up like a keyboard, and slides away with its last keys on it
@@ -3588,10 +3664,11 @@ function WorkoutScreen({
     );
   }
   const caption = !set ? null : [set.warmup ? "Warm-up" : null,
-    perSide ? (v.weight === "" ? "lb a side" : side ? `lb a side, ${v.weight} lb total` : `${totalToSide(v.weight, barLb)} lb a side`)
-    : bw ? (Number(v.weight) > 0 ? "lb added" : "Bodyweight")
-    : v.weight === "" ? "Tap a number to type it" : barbell ? platesText(v.weight, barLb) : null].filter(Boolean).join(", ");
-  const act = { height: 52, borderRadius: 16 }, small = { ...act, width: 56, flexShrink: 0, padding: 0 };
+    v.weight === "" && !bw ? "Tap a number to type it" : perSide ? (side ? `${v.weight} lb total` : `${totalToSide(v.weight, barLb)} lb a side`)
+    : barbell && !bw ? platesText(v.weight, barLb) : null].filter(Boolean).map((x, i) => (i ? x[0].toLowerCase() + x.slice(1) : x)).join(", ");
+  const unit = !set ? null : side ? "lb a side" : !bw ? "lb" : Number(v.weight) > 0 ? "lb added" : "bodyweight";
+  const pill = { display: "flex", alignItems: "center", gap: 6, height: 36, padding: "0 14px", borderRadius: 99, fontSize: 15, fontWeight: 600 };
+  const act = { height: 52, borderRadius: 17 }, small = { ...act, width: 56, flexShrink: 0, padding: 0 };
 
   return (
     <div className="screen" onClickCapture={tooSoon} style={{ position: "relative", display: "flex", flexDirection: "column", overflow: "hidden", background: c.bg }}>
@@ -3607,7 +3684,7 @@ function WorkoutScreen({
         {past || logged ? <button onClick={onFinish} aria-label={past ? "Done" : "Finish workout"} className="tap" style={{ height: 40, padding: "0 18px", borderRadius: 99, flexShrink: 0, fontSize: 15, fontWeight: 650, background: allDone || past ? day.color : a(day.color, 13), color: allDone || past ? day.on : day.ink }}>{past ? "Done" : "Finish"}</button> : null}
       </header>
 
-      <div ref={page} onClick={e => pad && !e.target.closest("[data-live]") && showPad(null)} onScroll={e => setScrolled(e.currentTarget.scrollTop > 4)} className="num" style={{ position: "relative", flex: 1, minHeight: 0, overflowY: "auto", overflowX: "hidden", overscrollBehavior: "contain", paddingBottom: `calc(env(safe-area-inset-bottom) + ${pad ? 330 : 14}px)` }}>
+      <div ref={page} onClick={e => pad && !e.target.closest("[data-live]") && showPad(null)} onScroll={e => setScrolled(e.currentTarget.scrollTop > 4)} className="num roll" style={{ position: "relative", flex: 1, minHeight: 0 }}><div className="fill" style={{ paddingBottom: `calc(env(safe-area-inset-bottom) + ${pad ? 330 : 14}px)` }}>
         {list.map((e, i) => i !== ei ? (
           <SwipeRow key={keys[i]} far label={`Remove ${shortLiftName(e.name)}`} onDelete={() => removeLift(i)} data-glide={`lift ${keys[i]}`} style={{ height: rowH, background: c.bg }}>
             <LiftRow ex={e} aim={aims[i]} day={day} line={i > 0 && i - 1 !== ei} onClick={() => go(i)} />
@@ -3636,7 +3713,7 @@ function WorkoutScreen({
                 return (
                   <SwipeRow key={ids[j]} far label={`Delete ${name.toLowerCase()}`} onDelete={() => deleteSet(j)} data-glide={`set ${id}`} {...(on ? { "data-live": "", role: "group", "aria-label": label } : null)} style={{ height: on ? undefined : SET_H }}>
                     {on ? (
-                      <OpenSet {...{ id, name, size, arrow, day, pad, last, bw, stepWeight, stepReps }} weight={side ? totalToSide(x.weight, barLb) : face(j)} reps={x.reps} caption={pad && rest && !side ? <RestWords rest={rest} /> : caption} onPad={showPad}>
+                      <OpenSet {...{ id, name, size, arrow, day, pad, last, bw, unit, stepWeight, stepReps }} aim={s.warmup ? null : ex.targetReps} weight={side ? totalToSide(x.weight, barLb) : face(j)} reps={x.reps} caption={pad && rest && !side ? <RestWords rest={rest} /> : caption} onPad={showPad}>
                         {picked ? <Btn kind="card" label={`Delete ${name.toLowerCase()}`} onClick={() => deleteSet(j)} style={{ ...small, color: c.danger }}><Trash2 size={20} strokeWidth={2.1} /></Btn> : null}
                         {s.done ? <Btn kind="card" label={`Undo ${name.toLowerCase()}`} onClick={() => { haptic(); hold(); onUpdate(mapSet(j, q => ({ ...q, done: false })), true); setSel(null); }} style={{ ...small, width: 84 }}>Undo</Btn> : null}
                         <Btn kind="solid" tone={day} onClick={s.done ? () => { haptic(); hold(); setSel(null); } : log} style={act}>{s.done ? "Done" : `Log ${name.toLowerCase()}`}</Btn>
@@ -3651,9 +3728,9 @@ function WorkoutScreen({
                 );
               })}
               {!set ? <div data-live="" data-glide={`done ${keys[ei]}`} className="rise" style={{ padding: "6px 2px 0" }}><Btn kind="solid" tone={day} onClick={() => (last ? onFinish() : go(nextLift))} style={act}><span className="clip">{!last ? `Next: ${shortLiftName(list[nextLift].name)}` : past ? "Done" : "Finish workout"}</span></Btn></div> : null}
-              <div data-glide={`foot ${keys[ei]}`} style={{ display: "flex", justifyContent: "space-between", padding: "0 10px" }}>
-                <button onClick={addSet} className="tap" style={{ height: 42, fontSize: 15, fontWeight: 550, color: c.ink3 }}>Add a set</button>
-                {!live && plan ? <button onClick={logAll} aria-label={`Log ${open > 0 ? "the other" : "all"} ${plan.length} as planned`} className="tap" style={{ height: 42, fontSize: 15, fontWeight: 600, color: day.ink }}>Log {open > 0 ? "the other" : "all"} {plan.length} as planned</button> : null}
+              <div data-glide={`foot ${keys[ei]}`} style={{ display: "flex", justifyContent: "space-between", padding: `${set ? 3 : 8}px 6px 6px` }}>
+                <button onClick={addSet} className="tap" style={{ ...pill, paddingLeft: 11, background: KEY, color: c.ink }}><Plus size={17} strokeWidth={2.6} aria-hidden="true" />Add a set</button>
+                {!live && plan ? <button onClick={logAll} aria-label={`Log ${open > 0 ? "the other" : "all"} ${plan.length} as planned`} className="tap" style={{ ...pill, background: a(day.color, 12), color: day.ink }}>Log {open > 0 ? "the other" : "all"} {plan.length} as planned</button> : null}
               </div>
             </div>
           </section>
@@ -3664,10 +3741,10 @@ function WorkoutScreen({
             {past ? null : <button onClick={onDiscard} aria-label="Discard workout" className="tap" style={{ height: 52, color: c.danger }}>Discard</button>}
           </div>
         ) : <div style={{ paddingTop: 20 }}><Empty title="No lifts left" sub="Add one, or go back." tone={day} action={{ label: "Add a lift", fn: () => setSheet("add") }} /></div>}
-      </div>
+      </div></div>
 
       {padUp ? (
-        <div ref={padBox} className="sheet-up" aria-hidden={!pad} style={{ position: "absolute", zIndex: 2, left: 0, right: 0, bottom: 0, padding: "14px 16px calc(env(safe-area-inset-bottom) + 12px)", background: c.surface, borderRadius: "28px 28px 0 0", boxShadow: "0 -8px 30px -12px rgba(21,24,28,0.2)", transform: pad ? "none" : "translateY(103%)", transition: `transform 260ms ${EASE}`, pointerEvents: pad ? "auto" : "none" }}>{padWas.current}</div>
+        <Pulled box={padBox} onAway={() => showPad(null)} className="sheet-up" aria-hidden={!pad} style={{ touchAction: "none", position: "absolute", zIndex: 2, left: 0, right: 0, bottom: 0, padding: "14px 16px calc(env(safe-area-inset-bottom) + 12px)", background: c.surface, borderRadius: "28px 28px 0 0", boxShadow: `0 -8px 30px -12px rgba(21,24,28,0.2), 0 200px 0 ${c.surface}`, transform: pad ? "none" : "translateY(103%)", transition: `transform 260ms ${EASE}`, pointerEvents: pad ? "auto" : "none" }}>{padWas.current}</Pulled>
       ) : null}
 
       {sheet === "lift" && ex ? (
@@ -3752,7 +3829,7 @@ function SetRow({ s, n, id, weight, reps, day, wide, label, aim, fresh, pr, diff
         ) : <span style={{ fontSize: 16, color: c.ink3 }}>{/[a-z]/i.test(aim) ? aim : `${aim} reps`}</span>}
         {tag ? <span style={{ fontSize: 14, color: c.ink3, whiteSpace: "nowrap" }}>{tag}</span> : null}
       </span>
-      {onAsk ? <button onClick={onAsk} className="tap fade late" style={{ position: "relative", zIndex: 2, height: 44, padding: "0 10px", margin: "0 -10px", fontSize: 15, color: c.ink2 }}>Reps left?</button>
+      {onAsk ? <button onClick={onAsk} className="tap fade late" style={{ ...center, position: "relative", zIndex: 2, height: 32, padding: "0 13px", marginRight: -3, borderRadius: 99, background: KEY, fontSize: 14, fontWeight: 600, color: c.ink }}>Reps left?</button>
         : pr ? <span className="fade" style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 15, fontWeight: 600, color: c.good }}><Trophy size={16} strokeWidth={2.5} aria-hidden="true" />{pr === "reps" ? "Rep record" : "New best"}</span>
         : diff && diff.dir > 0 ? <span style={{ fontSize: 15, fontWeight: 600, color: c.good }}>{diff.text}</span>
         : last ? <span style={{ fontSize: 15, color: c.ink3 }}><SetText plain col w={last.weight} r={last.reps} bw={bw} /></span> : null}
@@ -3760,31 +3837,35 @@ function SetRow({ s, n, id, weight, reps, day, wide, label, aim, fresh, pr, diff
   );
 }
 
-// The set you're on: its two numbers, each between a minus and a plus, and the button to
-// log it. Tap a number for the number pad.
-function OpenSet({ id, weight, reps, name, size, arrow, day, pad, caption, last, bw, stepWeight, stepReps, onPad, children }) {
-  const field = (key, text, step) => {
-    const on = pad === key, end = { width: arrow, height: 54, flexShrink: 0, color: c.ink2 };
+// Every gray button on this page is the same gray, so gray means you can press it
+const KEY = a(c.ink3, 17);
+
+// The set you're on. Weight and reps each get a field of their own: what it is under the
+// number, a minus on its left and a plus on its right. Tap a number for the number pad.
+function OpenSet({ id, weight, reps, name, size, arrow, day, pad, caption, unit, last, aim, bw, stepWeight, stepReps, onPad, children }) {
+  const field = (key, text, step, what) => {
+    const on = pad === key, end = { width: arrow, height: 50, flexShrink: 0, borderRadius: 13, background: KEY, color: c.ink };
     return (
-      <div style={{ display: "flex", alignItems: "center", minWidth: 0 }}>
-        <HoldBtn label={`Lower ${key}`} onStep={() => step(-1)} style={end}><Minus size={21} strokeWidth={2.4} className="fade late" /></HoldBtn>
-        <button onClick={() => onPad(on ? null : key)} aria-label={`${name} ${key}: ${text || "empty"}`} aria-pressed={on} className="tap" style={{ ...center, flex: 1, minWidth: 0, height: 50, borderRadius: 14, background: on ? c.surface : "transparent" }}>
-          <span className="d" data-glide={`${key} ${id}`} data-num="" style={{ display: "inline-block", fontSize: size, color: text === "" ? c.ink4 : c.ink }}>{text === "" ? "0" : text}</span>
+      <div role="group" aria-label={key} style={{ display: "flex", alignItems: "center", minWidth: 0, padding: 4, borderRadius: 17, background: c.surface, boxShadow: on ? `inset 0 0 0 2px ${day.color}` : "none" }}>
+        <HoldBtn label={`Lower ${key}`} onStep={() => step(-1)} style={end}><Minus size={20} strokeWidth={2.6} /></HoldBtn>
+        <button onClick={() => onPad(on ? null : key)} aria-label={`${name} ${key}: ${text || "empty"}`} aria-pressed={on} className="tap" style={{ ...center, flexDirection: "column", flex: 1, minWidth: 0, height: 50 }}>
+          <span className="d" data-glide={`${key} ${id}`} data-num="" style={{ display: "inline-block", fontSize: size, lineHeight: 0.92, color: text === "" ? c.ink4 : c.ink }}>{text === "" ? "0" : text}</span>
+          <span className="fade late" style={{ fontSize: 13, lineHeight: "14px", color: c.ink2, whiteSpace: "nowrap" }}>{what}</span>
         </button>
-        <HoldBtn label={`Raise ${key}`} onStep={() => step(1)} style={end}><Plus size={21} strokeWidth={2.4} className="fade late" /></HoldBtn>
+        <HoldBtn label={`Raise ${key}`} onStep={() => step(1)} style={end}><Plus size={20} strokeWidth={2.6} /></HoldBtn>
       </div>
     );
   };
   return (
-    <div style={{ margin: "2px 0", padding: "7px 8px 9px", borderRadius: 20, background: a(day.color, 9) }}>
-      <div style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr", columnGap: 16, alignItems: "center" }}>
-        {field("weight", weight, stepWeight)}
-        {field("reps", reps, stepReps)}
+    <div style={{ margin: "2px 0", padding: 6, borderRadius: 23, background: a(day.color, 9) }}>
+      <div style={{ display: "grid", gridTemplateColumns: "1.18fr 1fr", gap: 6 }}>
+        {field("weight", weight, stepWeight, unit)}
+        {field("reps", reps, stepReps, reps === "1" ? "rep" : "reps")}
       </div>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12, minHeight: 20, padding: "0 2px 0 12px", fontSize: 14, color: c.ink3 }}>
-        <span className="clip">{caption}</span>{last ? <span style={{ fontSize: 15, whiteSpace: "nowrap" }}><SetText plain col w={last.weight} r={last.reps} bw={bw} /></span> : null}
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, minHeight: 25, padding: "0 4px 0 10px", fontSize: 14, color: c.ink2 }}>
+        <span className="clip">{caption}</span>{last ? <span style={{ whiteSpace: "nowrap" }}>Last time <SetText plain col w={last.weight} r={last.reps} bw={bw} /></span> : aim ? <span style={{ whiteSpace: "nowrap" }}>{/[a-z]/i.test(aim) ? aim : `Aim for ${aim} reps`}</span> : null}
       </div>
-      {pad ? null : <div style={{ display: "flex", gap: 8, marginTop: 8 }}>{children}</div>}
+      {pad ? null : <div style={{ display: "flex", gap: 6 }}>{children}</div>}
     </div>
   );
 }
@@ -3849,7 +3930,7 @@ function HoldBtn({ onStep, label, children, style }) {
   const stop = () => { clearTimeout(t.current); t.current = null; };
   useEffect(() => stop, []);
   return (
-    <button aria-label={label} className="tap" onContextMenu={e => e.preventDefault()}
+    <button aria-label={label} className="tap fade late" onContextMenu={e => e.preventDefault()}
       onPointerDown={() => { held.current = false; stop(); let ms = 130; const run = () => { if (rowSliding) return; held.current = true; cb.current(); ms = Math.max(55, ms * 0.9); t.current = setTimeout(run, ms); }; t.current = setTimeout(run, 420); }}
       onPointerUp={stop} onPointerCancel={stop} onPointerLeave={stop}
       onClick={() => { stop(); if (held.current) { held.current = false; return; } haptic(); cb.current(); }}
@@ -3860,7 +3941,9 @@ function HoldBtn({ onStep, label, children, style }) {
 function platesText(total, bar) {
   const p = platesPerSide(total, bar);
   if (!p) return Number(total) && Number(total) < bar ? `Lighter than the ${bar} lb bar` : "";
-  return p.length ? `${p.join(" + ")} a side` : "Just the bar";
+  if (!p.length) return "Just the bar";
+  const same = x => p.filter(y => y === x).length; // three or more of the same plate read as 3 × 45
+  return `${[...new Set(p)].map(x => (same(x) > 2 ? `${same(x)} × ${x}` : Array(same(x)).fill(x).join(" + "))).join(" + ")} a side`;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -3900,7 +3983,7 @@ function Keypad({ kind, value, last, step = STEP_OPTIONS[0], onChange, onNext, n
     window.addEventListener("keydown", f);
     return () => window.removeEventListener("keydown", f);
   }, []);
-  const key = { ...center, height: 50, borderRadius: 15, background: c.sunken, fontSize: 25, fontWeight: 550 };
+  const key = { ...center, height: 50, borderRadius: 15, background: KEY, fontSize: 25, fontWeight: 550 };
   return (
     <div role="group" aria-label="Number pad" className="fade" style={{ marginTop: 6 }}>
       <div style={{ display: "flex", gap: 6 }}>
@@ -3911,7 +3994,7 @@ function Keypad({ kind, value, last, step = STEP_OPTIONS[0], onChange, onNext, n
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gridAutoRows: 50, gap: 6, marginTop: 8 }}>
         {["1", "2", "3", "back", "4", "5", "6", "go", "7", "8", "9", ".", "0", "hide"].map(k => (
-          k === "go" ? <button key={k} onClick={onNext} disabled={!ready} className="tap" style={{ ...center, gridColumn: 4, gridRow: "2 / 5", borderRadius: 15, background: ready ? tone.color : c.sunken, color: ready ? tone.on : c.ink4, fontSize: 18, fontWeight: 650 }}>{next}</button>
+          k === "go" ? <button key={k} onClick={onNext} disabled={!ready} className="tap" style={{ ...center, gridColumn: 4, gridRow: "2 / 5", borderRadius: 15, background: ready ? tone.color : KEY, color: ready ? tone.on : c.ink4, fontSize: 18, fontWeight: 650 }}>{next}</button>
             : k === "back" ? <button key={k} onClick={() => press("back")} className="tap" aria-label="Delete digit" style={key}><Delete size={24} strokeWidth={2} /></button>
             : k === "hide" ? (onClose ? <button key={k} onClick={onClose} className="tap" aria-label="Hide number pad" style={{ ...key, background: "transparent", color: c.ink3 }}><ChevronDown size={25} strokeWidth={2.3} /></button> : <span key={k} />)
             : k === "." && !decimal ? <span key={k} />
@@ -4645,7 +4728,7 @@ function HistoryScreen({ history, onOpen, onDelete, onAddPast, start }) {
       </PageHead>
       <Chips label="Show" options={dayFilter} value={day} onChange={setDay} style={{ padding: "0 16px" }} />
       {view === "year"
-        ? <YearView history={history} day={day} year={Math.floor(month / 12)} onYear={y => go(Math.max(first, Math.min(nowKey, y * 12 + (month % 12))))} onMonth={k => { setMonth(k); setDir(0); setView("month"); haptic(); window.scrollTo(0, 0); }} />
+        ? <YearView history={history} day={day} year={Math.floor(month / 12)} onYear={y => go(Math.max(first, Math.min(nowKey, y * 12 + (month % 12))))} onMonth={k => { setMonth(k); setDir(0); setView("month"); haptic(); pageTo(0); }} />
         : <MonthView history={history} day={day} month={month} first={first} last={nowKey} dir={dir} go={go} onOpen={onOpen} onDelete={onDelete} onAddPast={onAddPast} />}
     </div>
   );
@@ -4869,50 +4952,110 @@ function SessionScreen({ workout: w, history, onBack, onDelete, onAddTo }) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// WORKOUT DONE — takes over the screen in the day's color
+// WORKOUT DONE
+// The day's color spreads over the screen from where you tapped, then folds away into the
+// day's tile and leaves the page: what came out of it, your records, the totals, every
+// other lift and the week.
 // ═══════════════════════════════════════════════════════════════════════════
+let LAST_TAP = null; // where the screen was last touched
+if (typeof window !== "undefined") window.addEventListener("pointerdown", e => { LAST_TAP = [e.clientX, e.clientY]; }, { capture: true, passive: true });
+
+// The one thing to take away from it, and how the sets stood against last time
+function doneNews(w, f, day) {
+  const same = f.compared - f.beat - f.under, rest = [same && `${same} the same`, f.under && `${f.under} down`].filter(Boolean);
+  const all = [f.beat && `${plural(f.beat, "set")} up`, ...rest].filter(Boolean);
+  if (f.prs.length) return [plural(f.prs.length, "new record"), all.length ? `${all.join(", ")} on last time.` : ""];
+  if (f.beat && f.beat === f.compared) return ["Every set up", `All ${f.beat} of them beat last time.`];
+  if (f.beat) return [`${plural(f.beat, "set")} up`, `On last time, with ${rest.join(" and ")}.`];
+  if (f.back) return ["Good to be back", `First time on these lifts in ${f.back} weeks.`];
+  return [`${day.label}, done`, f.compared ? `${cap(rest.join(", "))} on last time.` : "Next time there's something to beat."];
+}
+
 function DoneScreen({ workout: w, history, target, onClose }) {
-  const day = findDay(w.dayId) || DAYS[0];
-  const f = factsFor(history).get(w.id) || NO_FACTS;
-  const prior = history.filter(x => x.id !== w.id && x.startedAt < w.startedAt);
+  const day = findDay(w.dayId) || DAYS[0], f = factsFor(history).get(w.id) || NO_FACTS;
   const [share, setShare] = useState(false);
-  const total = history.reduce((s, x) => s + workoutVolume(x), 0);
-  const mon = mondayOf(w.startedAt), week = sessionsBetween(history, mon, addDays(mon, 7));
-  const rest = f.lifts.filter(l => !f.prs.some(p => p.name === l.name));
-  const up = name => { const l = f.lifts.find(x => x.name === name); return l && l.diff && l.diff.dir > 0 ? `, ${l.diff.text} on last time` : ""; };
+  const [stage, setStage] = useState(() => (calmMotion() ? 2 : 0)); // 0 the color spreads, 1 it folds away, 2 it's gone
+  const tile = useRef(null), wash = useRef(null), word = useRef(null), big = Math.min(210, (Math.min(480, window.innerWidth) - 44) / (emsWide(day.label) + 0.05));
+  useEffect(() => {
+    if (stage > 1) return;
+    const t = setTimeout(() => setStage(stage + 1), stage ? 600 : 740);
+    return () => clearTimeout(t);
+  }, [stage]);
+  useLayoutEffect(() => {
+    if (stage !== 1 || !wash.current) return;
+    const b = tile.current.getBoundingClientRect(), l = tile.current.firstChild.getBoundingClientRect(), W = window.innerWidth, H = window.innerHeight, set = (el, vars) => Object.entries(vars).forEach(([k, v]) => el.style.setProperty(`--${k}`, v));
+    set(wash.current, { t: `${b.top}px`, r: `${W - b.right}px`, b: `${H - b.bottom}px`, l: `${b.left}px` });
+    set(word.current, { x1: `${l.left}px`, y1: `${l.top}px`, k: 25 / big });
+  }, [stage]);
+
+  const prior = history.filter(x => x.id !== w.id && x.startedAt < w.startedAt), isPr = l => f.prs.some(p => p.name === l.name), rest = f.lifts.filter(l => !isPr(l));
+  const diff = name => { const l = f.lifts.find(x => x.name === name); return l && l.diff && l.diff.dir > 0 ? l.diff.text : ""; };
+  const mon = mondayOf(w.startedAt), week = sessionsBetween(history, mon, addDays(mon, 7)), now = mon.getTime() === mondayOf(Date.now()).getTime();
+  const [next] = milestones(history).next, [news, detail] = doneNews(w, f, day);
+  const totals = [["s", workoutSets(w), v => Math.round(v), workoutSets(w) === 1 ? "set" : "sets"], ["t", sessionMs(w), fmtDur, "time"], ["v", workoutVolume(w), fmtNum, "lb lifted"]];
+  const narrow = window.innerWidth < 400, late = i => ({ animationDelay: `${120 + i * 70}ms` }), tail = 2 + Math.min(4, f.prs.length);
   return (
     <>
-      <div role="dialog" aria-modal="true" aria-label="Workout complete" className="reveal" style={{ position: "fixed", inset: 0, zIndex: 950, display: "flex", flexDirection: "column", background: day.color, color: day.on }}>
-        <div style={{ flex: 1, minHeight: 0, overflowY: "auto", overflowX: "hidden", overscrollBehavior: "contain" }}>
-          <div style={{ maxWidth: 480, margin: "0 auto", padding: `calc(${barTop} + 18px) 20px 24px` }}>
-            <div style={{ fontSize: 18, fontWeight: 650 }}>{f.prs.length >= 3 ? "What a session" : "Nice work"}{SETTINGS.name ? `, ${SETTINGS.name}` : ""}</div>
-            <DayName day={day} size={window.innerHeight < 740 ? 120 : 150} />
-            <div style={{ display: "flex", justifyContent: "space-between", gap: 14, maxWidth: 370, marginTop: 30 }}>
-              {[["s", workoutSets(w), v => Math.round(v), workoutSets(w) === 1 ? "set" : "sets"], ["t", sessionMs(w), fmtDur, "time"], ["v", workoutVolume(w), fmtNum, "lb lifted"]].map(([k, v, fmt, l]) => (
-                <div key={k}><div className="d" style={{ fontSize: 44, whiteSpace: "nowrap" }}><CountUp id={`done-${w.id}-${k}`} value={v} format={fmt} ms={1400} /></div><div style={{ fontSize: 15, marginTop: 6, opacity: 0.88 }}>{l}</div></div>
-              ))}
-            </div>
-            {f.compared ? <p style={{ fontSize: 17, fontWeight: 600, marginTop: 22, lineHeight: 1.4 }}>{beatLine(f)}.</p> : null}
-            {f.prs.length ? (
-              <div style={{ marginTop: 26 }}>
-                <h2 style={{ fontSize: 21, fontWeight: 700, letterSpacing: "-0.02em", marginBottom: 10 }}>{plural(f.prs.length, "new record")}</h2>
-                {f.prs.map(p => (
-                  <div key={p.name} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, minHeight: 64, padding: "7px 0", borderTop: `1px solid ${a(day.on, 20)}` }}>
-                    <span style={{ minWidth: 0 }}><span className="clip" style={{ display: "block", fontSize: 17, fontWeight: 600 }}>{shortLiftName(p.name)}</span><span style={{ display: "block", fontSize: 14, opacity: 0.85, marginTop: 1 }}>{PR_WORDS[p.kind]}{up(p.name)}</span></span>
-                    <span className="d" style={{ fontSize: 36, whiteSpace: "nowrap" }}><SetText w={p.weight} r={p.reps} bw={p.bw} /></span>
+      <div role="dialog" aria-modal="true" aria-label="Workout complete" onPointerDown={stage < 2 ? () => setStage(2) : undefined} style={{ position: "fixed", inset: 0, zIndex: 950 }}>
+        <div style={{ position: "absolute", inset: 0, background: c.bg, visibility: stage ? "visible" : "hidden" }}>
+          <div className="roll" style={{ height: "100%" }}>
+            <div className="fill num" style={{ maxWidth: 480, margin: "0 auto", display: "flex", flexDirection: "column", paddingTop: `calc(${barTop} + 6px)` }}>
+              <header style={{ display: "flex", alignItems: "center", gap: 14, padding: "0 20px" }}>
+                <span ref={tile} aria-hidden="true" style={{ ...center, width: 66, height: 52, borderRadius: 15, flexShrink: 0, background: day.color, color: day.on }}><span className="d" style={{ display: "block", fontSize: 25 }}>{day.label}</span></span>
+                <div style={{ minWidth: 0 }}>
+                  <h1 className="clip" style={{ fontSize: 21, fontWeight: 700, letterSpacing: "-0.022em", lineHeight: 1.25 }}>{f.prs.length >= 3 ? "What a session" : "Nice work"}{SETTINGS.name ? `, ${SETTINGS.name}` : ""}</h1>
+                  <div style={{ fontSize: 15, color: c.ink3 }}>{fmtLong(w.startedAt)}</div>
+                </div>
+              </header>
+              {stage ? (
+                <>
+                  <div className="rise" style={{ padding: "26px 20px 0", ...late(0) }}>
+                    <FitText max={84} style={{ lineHeight: 0.92, marginLeft: "-0.03em" }}>{news}</FitText>
+                    {detail ? <p style={{ fontSize: narrow ? 16 : 17, color: c.ink2, marginTop: 11, lineHeight: 1.4, textWrap: "balance" }}>{detail}</p> : null}
                   </div>
-                ))}
+                  {f.prs.length ? (
+                    <div className="card rise" style={{ margin: "20px 16px 0", overflow: "hidden", ...late(1) }}>
+                      {f.prs.map((p, i) => (
+                        <div key={p.name} style={{ display: "flex", alignItems: "center", gap: 13, minHeight: 76, padding: "0 16px 0 13px" }}>
+                          <span aria-hidden="true" className="pop" style={{ ...center, width: 48, height: 48, borderRadius: 14, flexShrink: 0, background: day.color, color: day.on, animationDelay: `${340 + i * 120}ms` }}><Trophy size={23} strokeWidth={2.2} /></span>
+                          <span style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, alignSelf: "stretch", borderTop: i ? `1px solid ${c.hair}` : "none" }}>
+                            <span style={{ minWidth: 0 }}><span className="clip" style={{ display: "block", fontSize: narrow ? 16 : 17, fontWeight: 650, letterSpacing: "-0.015em" }}>{shortLiftName(p.name)}</span><span className="clip" style={{ display: "block", fontSize: 14, color: c.ink3, marginTop: 1 }}>{PR_WORDS[p.kind]}</span></span>
+                            <span style={{ textAlign: "right", whiteSpace: "nowrap" }}><span className="d" style={{ display: "block", fontSize: narrow ? 28 : 32 }}><SetText w={p.weight} r={p.reps} bw={p.bw} /></span>{diff(p.name) ? <span style={{ display: "block", fontSize: 14, fontWeight: 650, color: c.good, marginTop: 2 }}>{diff(p.name)}</span> : null}</span>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                  <div className="card rise" style={{ display: "flex", justifyContent: "space-between", gap: 14, margin: `${f.prs.length ? 10 : 22}px 16px 0`, padding: "18px 28px 17px 20px", ...late(tail) }}>
+                    {totals.map(([k, v, fmt, l]) => <div key={k}><div className="d" style={{ fontSize: 40, whiteSpace: "nowrap" }}><CountUp id={`done-${w.id}-${k}`} value={v} format={fmt} ms={1300} /></div><div style={{ fontSize: 15, color: c.ink2, marginTop: 4 }}>{l}</div></div>)}
+                  </div>
+                  {rest.length ? <div className="rise" style={late(tail + 1)}><H2 style={{ marginTop: 28 }}>{f.prs.length ? "Everything else" : "Every lift"}</H2><div className="card" style={{ margin: "0 16px", overflow: "hidden" }}><NumberTable heads={["Vs last time", "Best set"]} rows={rest.map(l => liftRow(l, []))} /></div></div> : null}
+                  <div className="rise" style={late(tail + 2)}>
+                    <H2 aside={week >= target ? `${week} of ${target}, target hit` : `${week} of ${target}`} style={{ marginTop: 28 }}>{now ? "This week" : "That week"}</H2>
+                    <div className="card" style={{ margin: "0 16px", padding: "16px 14px 15px" }}>
+                      <WeekTiles history={history} mon={mon} fresh={w.id} />
+                      <div style={{ fontSize: 15, color: c.ink2, margin: "13px 4px 0" }}>That's workout {history.length}.{next && !next.lb ? ` ${next.left} more to get to ${next.to}.` : ""}</div>
+                    </div>
+                  </div>
+                </>
+              ) : null}
+              <div style={{ position: "sticky", bottom: 0, zIndex: 2, marginTop: "auto", padding: "30px 16px calc(env(safe-area-inset-bottom) + 12px)", background: `linear-gradient(to top, ${c.bg} 62%, ${a(c.bg, 0)})` }}>
+                <div className={stage ? "rise" : undefined} style={{ display: "flex", gap: 8 }}>
+                  <Btn kind="solid" tone={day} onClick={onClose} style={{ flex: 1, height: 58, fontSize: 18 }}>Done</Btn>
+                  <Btn kind="card" label="Share" onClick={() => setShare(true)} style={{ width: 58, height: 58, padding: 0 }}><Share size={21} strokeWidth={2.1} /></Btn>
+                  <CopyBtn icon kind="card" getText={() => buildSessionText(w, prior, f.prs)} style={{ width: 58, height: 58, padding: 0 }} />
+                </div>
               </div>
-            ) : null}
-            {rest.length ? <div style={{ marginTop: 26 }}><h2 style={{ fontSize: 21, fontWeight: 700, letterSpacing: "-0.02em", marginBottom: 2 }}>{f.prs.length ? "Everything else" : "Every lift"}</h2><NumberTable tone={day} heads={["Vs last time", "Best set"]} rows={rest.map(l => liftRow(l, []))} /></div> : null}
-            <p style={{ fontSize: 15, opacity: 0.88, marginTop: 24, lineHeight: 1.45 }}>{week >= target ? `Weekly target hit, ${week} of ${target}.` : `${week} of ${target} ${mon.getTime() === mondayOf(Date.now()).getTime() ? "this" : "that"} week.`} Workout {history.length}, {fmtNum(total)} lb lifted so far.</p>
+            </div>
           </div>
         </div>
-        <div style={{ flexShrink: 0, width: "100%", maxWidth: 480, margin: "0 auto", display: "flex", gap: 8, padding: "12px 16px calc(env(safe-area-inset-bottom) + 12px)" }}>
-          <Btn kind="onPanel" tone={day} onClick={onClose} style={{ flex: 1, height: 60, fontSize: 18 }}>Done</Btn>
-          <Btn kind="ghostPanel" tone={day} label="Share" onClick={() => setShare(true)} style={{ width: 60, height: 60 }}><Share size={21} strokeWidth={2.2} /></Btn>
-          <CopyBtn icon kind="ghostPanel" tone={day} getText={() => buildSessionText(w, prior, f.prs)} style={{ width: 60, height: 60 }} />
-        </div>
+        {stage < 2 ? (
+          <div ref={wash} aria-hidden="true" className={stage ? undefined : "flood"} style={{ position: "absolute", inset: 0, touchAction: "none", background: day.color, color: day.on, "--x": `${LAST_TAP ? LAST_TAP[0] : window.innerWidth / 2}px`, "--y": `${LAST_TAP ? LAST_TAP[1] : window.innerHeight * 0.92}px`, animation: stage ? "fold 580ms cubic-bezier(0.5, 0, 0.1, 1) forwards" : undefined }}>
+            <div className={stage ? undefined : "rise"} style={{ animationDelay: "120ms" }}>
+              <span ref={word} className="d" style={{ position: "absolute", left: 0, top: 0, fontSize: big, whiteSpace: "nowrap", transformOrigin: "0 0", "--x0": `${(window.innerWidth - Math.min(480, window.innerWidth)) / 2 + 20 - 0.03 * big}px`, "--y0": `${window.innerHeight / 2 - big * 0.55}px`, transform: "translate(var(--x0), var(--y0))", animation: stage ? "tuck 580ms cubic-bezier(0.5, 0, 0.1, 1) forwards" : undefined }}>{day.label}</span>
+            </div>
+          </div>
+        ) : null}
       </div>
       {share ? <ShareSheet spec={sessionCard(w, history)} onClose={() => setShare(false)} z={970} /> : null}
     </>
@@ -5129,7 +5272,8 @@ function YearReview({ history, year, nudge, spot, onClose }) {
     const over = () => { if (!gone.current) { gone.current = true; onClose(); } };
     if (calmMotion() || !root.current.animate) { over(); return; }
     shade.current.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 110, fill: "forwards" });
-    const end = root.current.animate([{ clipPath: "inset(0px 0px 0px 0px round 0px)", opacity: 1 }, { opacity: 1, offset: 0.72 }, { clipPath: hole(), opacity: 0 }], { duration: 400, easing: "cubic-bezier(0.4, 0, 0.1, 1)", fill: "forwards" });
+    const from = root.current.style.transform || "none"; // wherever you've pulled it to
+    const end = root.current.animate([{ clipPath: "inset(0px 0px 0px 0px round 0px)", transform: from, opacity: 1 }, { opacity: 1, offset: 0.72 }, { clipPath: hole(), transform: "none", opacity: 0 }], { duration: 400, easing: "cubic-bezier(0.4, 0, 0.1, 1)", fill: "forwards" });
     end.onfinish = over;
     setTimeout(over, 600);
   };
@@ -5150,26 +5294,45 @@ function YearReview({ history, year, nudge, spot, onClose }) {
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   });
+  // It follows your finger: down pulls the whole review away, any other way the page gives a
+  // little and springs back
+  const hold = (dx, dy, ms) => {
+    const page = [...root.current.querySelectorAll("section")].pop().firstChild, down = dy > 0, ease = ms ? `transform ${ms}ms ${SPRING}, border-radius ${ms}ms ease` : "none";
+    Object.assign(root.current.style, { transition: ease, transform: down ? `translateY(${dy}px) scale(${Math.max(0.8, 1 - dy / 2400)})` : "", borderRadius: down ? "36px" : "" });
+    Object.assign(page.style, { transition: ease, transform: !down && (dx || dy) ? `translate(${give(dx) * 0.7}px, ${give(dy)}px)` : "" });
+  };
+  const move = e => {
+    const t = touch.current;
+    if (!t || closing.current) return;
+    const dx = e.clientX - t.x, dy = e.clientY - t.y, now = performance.now();
+    if (!t.way) { if (Math.hypot(dx, dy) < 8) return; t.way = Math.abs(dy) > Math.abs(dx) ? "y" : "x"; try { root.current.setPointerCapture(e.pointerId); } catch {} }
+    t.v = t.v * 0.5 + ((e.clientY - t.last) / Math.max(1, now - t.at)) * 0.5;
+    t.last = e.clientY;
+    t.at = now;
+    hold(t.way === "x" ? dx : 0, t.way === "y" ? dy : 0);
+  };
   const up = e => {
     const t = touch.current, W = window.innerWidth;
     touch.current = null;
-    if (!t) return;
+    if (!t || closing.current) return;
     const dx = e.clientX - t.x, dy = e.clientY - t.y;
-    if (dy > 80 && dy > 1.4 * Math.abs(dx)) close();
-    else if (Math.abs(dx) > 36) turn(dx < 0 ? 1 : -1, dx < 0 ? W : 0, e.clientY);
-    else if (Math.abs(dy) < 14) turn(e.clientX < W * 0.28 ? -1 : 1, e.clientX, e.clientY);
+    if (e.type === "pointercancel") { hold(0, 0, 440); return; }
+    if (t.way === "y" && dy > 0 && (dy > 110 || (dy > 24 && t.v > 0.55))) { close(); return; }
+    if (t.way) hold(0, 0, 440);
+    if (t.way === "x" && Math.abs(dx) > 36) turn(dx < 0 ? 1 : -1, dx < 0 ? W : 0, e.clientY);
+    else if (!t.way) turn(e.clientX < W * 0.28 ? -1 : 1, e.clientX, e.clientY);
   };
   const end = p.end || p.tone;
   return (
     <>
       <div
-        ref={root} role="dialog" aria-modal="true" aria-label={`${year} in review`} tabIndex={-1}
-        onPointerDown={e => { touch.current = e.target.closest("button") ? null : { x: e.clientX, y: e.clientY }; }} onPointerUp={up} onPointerCancel={() => { touch.current = null; }}
+        ref={root} role="dialog" aria-modal="true" aria-label={`${year} in review`} tabIndex={-1} data-pull=""
+        onPointerDown={e => { touch.current = e.target.closest("button") ? null : { x: e.clientX, y: e.clientY, last: e.clientY, at: performance.now(), v: 0 }; }} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
         style={{ position: "fixed", inset: 0, zIndex: 950, overflow: "hidden", touchAction: "none", userSelect: "none", WebkitUserSelect: "none", cursor: "default", outline: "none", background: PROG.color }}
       >
         {seen.map(s => {
           const q = pages[s.i];
-          return <section key={s.k} aria-hidden={s !== at || undefined} className={s.k ? "flood" : undefined} style={{ position: "absolute", inset: 0, overflow: "hidden", "--x": `${s.x}px`, "--y": `${s.y}px`, background: q.tone.color, color: q.tone.on }}><YearPage p={q} r={r} k={`${open}-${s.k}`} onShare={() => setShare(true)} onDone={close} /></section>;
+          return <section key={s.k} aria-hidden={s !== at || undefined} className={s.k ? "flood" : undefined} style={{ position: "absolute", inset: 0, overflow: "hidden", "--x": `${s.x}px`, "--y": `${s.y}px`, background: q.end ? `linear-gradient(${q.tone.color} 50%, ${q.end.color} 50%)` : q.tone.color, color: q.tone.on }}><YearPage p={q} r={r} k={`${open}-${s.k}`} onShare={() => setShare(true)} onDone={close} /></section>;
         })}
         <div className="fade" style={{ position: "absolute", top: 0, left: 0, right: 0, pointerEvents: "none", animationDelay: "260ms" }}>
           <div style={{ ...pageCol, height: "auto", display: "flex", alignItems: "center", justifyContent: "space-between", padding: `calc(${barTop} + 4px) 16px 0 24px`, color: p.tone.on, transition: "color 300ms ease" }}>
@@ -5618,7 +5781,9 @@ export default function App() {
     const done = history.filter(x => x.id !== w.id && x.startedAt < w.startedAt);
     return !open.length && done.length === history.length ? history : [...open, ...done].sort(newestFirst);
   };
-  const prior = useMemo(() => (active ? priorTo(active) : history), [history, parked, active && active.id]);
+  // The one on the workout page. Just after you finish it, it's still there behind the summary
+  const ended = useRef(null), onPage = active || (summary ? ended.current : null);
+  const prior = useMemo(() => (onPage ? priorTo(onPage) : history), [history, parked, onPage && onPage.id]);
   const priorDraft = useMemo(() => (draft ? priorTo(draft) : history), [history, parked, active && active.id, draft && draft.id]);
   // Today opens on the workout you're doing. Older ones wait above it.
   const isTodays = w => isLive(w) || mondayOfDay(w.startedAt) === mondayOfDay(Date.now());
@@ -5638,8 +5803,8 @@ export default function App() {
     document.documentElement.setAttribute("data-theme", theme);
     let meta = document.querySelector('meta[name="theme-color"]');
     if (!meta) { meta = document.createElement("meta"); meta.name = "theme-color"; document.head.appendChild(meta); }
-    meta.content = summary ? (theme === "dark" ? PANEL_DARK[summary.dayId] : panelOf(summary.dayId).bg) : theme === "dark" ? "#111316" : "#F2F3F5";
-  }, [theme, summary]);
+    meta.content = theme === "dark" ? "#111316" : "#F2F3F5";
+  }, [theme]);
 
   function updateThemePref(p) {
     setThemePref(p);
@@ -5710,24 +5875,25 @@ export default function App() {
   function cancelSave() { if (saveTimer.current) { clearTimeout(saveTimer.current.id); saveTimer.current = null; } }
 
   // Each tab remembers its scroll position; tapping the tab you're on scrolls to top
-  const restoreScroll = y => requestAnimationFrame(() => window.scrollTo(0, y || 0));
-  const saveTabScroll = () => { if (screen === tab) scrollPos.current[tab] = window.scrollY; };
+  const landAt = useRef(null); // where the next screen should open
+  useLayoutEffect(() => { if (landAt.current !== null) { pageTo(landAt.current); landAt.current = null; } }, [screen]);
+  const saveTabScroll = () => { if (screen === tab) scrollPos.current[tab] = pageY(); };
   const goTab = t => {
-    if (t === screen) { window.scrollTo({ top: 0, behavior: "smooth" }); return; }
+    if (t === screen) { pageTo(0, true); return; }
     saveTabScroll();
     const order = ["home", "history", "progress"];
     tabbed.current = order.indexOf(t) > order.indexOf(tab) ? "tab-r" : "tab-l";
     setTab(t);
     setScreen(t);
-    restoreScroll(scrollPos.current[t]);
+    landAt.current = scrollPos.current[t] || 0;
   };
   const tabbed = useRef(false); // after a tab switch, which way its content comes in
   // Changing a finished workout goes back to that workout; everything else to its tab
   const backTo = screen === "past" && detailWorkout ? "detail" : screen === "routine" ? "setup" : tab;
   const backY = backTo === "detail" ? detailY.current : backTo === tab ? scrollPos.current[tab] || 0 : 0;
-  const goBack = () => { tabbed.current = false; if (saveTimer.current) saveTimer.current(); setScreen(backTo); restoreScroll(backY); };
+  const goBack = () => { tabbed.current = false; if (saveTimer.current) saveTimer.current(); setScreen(backTo); landAt.current = backY; };
   // Back buttons slide the page away; a finished swipe has already moved it
-  const popBack = then => { if (saveTimer.current) saveTimer.current(); slide("pop", () => { tabbed.current = false; setScreen(backTo); if (typeof then === "function") then(); }, backY); };
+  const popBack = then => { if (saveTimer.current) saveTimer.current(); slide("pop", () => { tabbed.current = false; landAt.current = backY; setScreen(backTo); if (typeof then === "function") then(); }, backY); };
   useLayoutEffect(() => { if (slide.commit) slide.commit(); });
   // Leave a tab for a deeper screen, remembering where you were
   const openScreen = to => { saveTabScroll(); slide("push", () => setScreen(to)); };
@@ -5781,6 +5947,7 @@ export default function App() {
   function completeWorkout(w) {
     const done = { ...w, completedAt: endOf(w, Date.now()), bodyweight: bodyweight || CURRENT_BW || null, exercises: doneOnly(w) };
     const list = [done, ...history.filter(x => x.id !== done.id)].sort(newestFirst);
+    ended.current = w;
     dropOpen(w.id);
     saveWorkouts(list);
     KEPT.delete("history-month"); // History opens on the new workout
@@ -5851,7 +6018,7 @@ export default function App() {
   // A finished one opens with everything you logged and the sets you didn't, on the lift
   // you tapped. One you forgot starts empty on its own day. Both save as you go.
   function addTo(w, lift) {
-    detailY.current = window.scrollY;
+    detailY.current = pageY();
     setDraftLift(lift || null);
     setDraft(reopen(w, priorTo(w)));
     openScreen("past");
@@ -6079,18 +6246,20 @@ export default function App() {
     <div className="full" style={{ background: c.bg, color: c.ink, overflowX: "clip" }}>
       <GlobalCSS />
       {isTab ? (
-        <div className="full" style={{ maxWidth: 480, margin: "0 auto", paddingBottom: "calc(env(safe-area-inset-bottom) + 108px)" }}>
-          <div key={screen} className={tabbed.current || undefined}>{tabEl(screen)}</div>
-        </div>
+        <Page key="tabs">
+          <div className="full" style={{ maxWidth: 480, margin: "0 auto", paddingBottom: "calc(env(safe-area-inset-bottom) + 108px)" }}>
+            <div key={screen} className={tabbed.current || undefined}>{tabEl(screen)}</div>
+          </div>
+        </Page>
       ) : (
         <SwipeBack key={screen} underRef={underRef} onBack={goBack}>
-          <div className="full" style={{ maxWidth: 480, margin: "0 auto" }}>
-            {screen === "workout" && active ? (
+          <Page own={screen === "workout" || screen === "past"}><div className="full" aria-hidden={summary ? "true" : undefined} style={{ maxWidth: 480, margin: "0 auto" }}>
+            {screen === "workout" && onPage ? (
               <WorkoutScreen
-                key={active.id} workout={active} history={prior} bodyweight={bodyweight} onBodyweightChange={updateBodyweight}
+                key={onPage.id} workout={onPage} history={prior} bodyweight={bodyweight} onBodyweightChange={updateBodyweight}
                 notes={notes} onNoteChange={updateNote}
                 rest={rest} onStartRest={startRest} onAdjustRest={adjustRest} onClearRest={() => setRest(null)}
-                onUpdate={updateActive} onUndo={undoIn(active.id)} onFinish={() => finishWorkout(active)} onDiscard={() => discardWorkout(active)} onBack={popBack}
+                onUpdate={updateActive} onUndo={undoIn(onPage.id)} onFinish={() => finishWorkout(onPage)} onDiscard={() => discardWorkout(onPage)} onBack={popBack}
               />
             ) : null}
             {screen === "past" && draft ? (
@@ -6098,7 +6267,7 @@ export default function App() {
                 past key={draft.id} first={draftLift} workout={draft} history={priorDraft} bodyweight={bodyweight} onBodyweightChange={updateBodyweight}
                 notes={notes} onNoteChange={updateNote} rest={null} onClearRest={() => {}}
                 onUpdate={updateDraft} onUndo={undoIn(draft.id)} onFinish={popBack} onBack={popBack}
-                onEmpty={() => { cancelSave(); slide("pop", () => { tabbed.current = false; setScreen(tab); setDetailWorkout(null); deleteWorkout(draft); }, scrollPos.current[tab] || 0); }}
+                onEmpty={() => { cancelSave(); slide("pop", () => { tabbed.current = false; landAt.current = scrollPos.current[tab] || 0; setScreen(tab); setDetailWorkout(null); deleteWorkout(draft); }, scrollPos.current[tab] || 0); }}
               />
             ) : null}
             {screen === "detail" ? detailEl : null}
@@ -6118,7 +6287,7 @@ export default function App() {
             ) : null}
             {screen === "setup" ? setupEl : null}
             {screen === "exercise" && exerciseName ? <LiftScreen key={exerciseName} name={exerciseName} history={log} onBack={popBack} onFixUnits={() => setUnitSheet(true)} /> : null}
-          </div>
+          </div></Page>
         </SwipeBack>
       )}
 
@@ -6135,7 +6304,7 @@ export default function App() {
       {unitSheet ? <UnitFixSheet history={history} onApply={applyUnits} onClose={() => setUnitSheet(false)} /> : null}
       {sheet ? <Menu {...sheet} onDismiss={closeSheet} /> : null}
       {toast ? <Toast key={toast.id} {...toast} up={!isTab ? 18 : now && tab !== "home" ? 158 : 88} onClose={() => setToast(t => (t && t.id === toast.id ? null : t))} /> : null}
-      {summary ? <DoneScreen workout={summary} history={log} target={target} onClose={() => { setSummary(null); setTab("home"); setScreen("home"); window.scrollTo(0, 0); }} /> : null}
+      {summary ? <DoneScreen workout={summary} history={log} target={target} onClose={() => slide("down", () => { tabbed.current = false; landAt.current = 0; setSummary(null); setTab("home"); setScreen("home"); })} /> : null}
     </div>
   );
 }
