@@ -23,8 +23,44 @@ const c = {
 };
 const a = (color, pct) => `color-mix(in srgb, ${color} ${pct}%, transparent)`;
 
-// Extra clearance above each screen's first row, on top of the phone's safe area
-const TOP_GAP = 12;
+// Where every screen starts. Opened from the Home Screen, a page runs up under the clock, and
+// iOS blurs whatever is within about 35px of it, so there the first row starts clear of that.
+const barTop = "calc(var(--in-top) + min(var(--in-top), 22px) + 12px)";
+
+// This app is upright only. An iPhone turns the screen whatever a web app asks for, so when it
+// does the whole app turns back the other way (.stage, useUpright) and stays put on the phone.
+// The screen's across is then the page's down, so anything that reads a finger or measures
+// the screen goes through finger, boxOf, viewW and viewH.
+const SIDEWAYS = "(orientation: landscape) and (max-height: 500px) and (min-width: 520px) and (pointer: coarse)";
+const sideways = () => { try { return window.matchMedia(SIDEWAYS).matches; } catch { return false; } };
+let TURN = 0; // 0 upright. On its side: 90 with the top of the phone to the left, -90 to the right
+const viewW = () => (TURN ? window.innerHeight : window.innerWidth);
+const viewH = () => (TURN ? window.innerWidth : window.innerHeight);
+// A Pro Max has room to spare up and down, so what you press mid-set gets bigger there
+const tall = () => viewH() >= 880;
+// A chart's height, as a share of the screen
+const chartH = share => Math.round(Math.max(144, Math.min(210, viewH() * share)));
+// How much of the bottom the phone keeps for its home bar
+const homeBar = () => {
+  const e = document.createElement("div");
+  e.style.cssText = "position:absolute;height:var(--in-bottom)";
+  document.body.append(e);
+  const h = e.offsetHeight;
+  e.remove();
+  return h;
+};
+const stageBox = () => document.querySelector(".stage").getBoundingClientRect();
+const finger = e => {
+  if (!TURN) return { x: e.clientX, y: e.clientY };
+  const s = stageBox();
+  return TURN > 0 ? { x: s.bottom - e.clientY, y: e.clientX - s.left } : { x: e.clientY - s.top, y: s.right - e.clientX };
+};
+const boxOf = el => {
+  const r = el.getBoundingClientRect();
+  if (!TURN) return r;
+  const s = stageBox(), left = TURN > 0 ? s.bottom - r.bottom : r.top - s.top, top = TURN > 0 ? r.left - s.left : s.right - r.right;
+  return { left, top, right: left + r.height, bottom: top + r.width, width: r.height, height: r.width };
+};
 
 // Colors for things drawn on a canvas, which can't read CSS variables
 const PANEL = {
@@ -87,21 +123,37 @@ function GlobalCSS() {
       input { font: inherit; color: inherit; outline: none; }
       h1, h2, h3, p { margin: 0; }
       :focus-visible { outline: 2px solid var(--ink-3); outline-offset: 2px; border-radius: 8px; }
+      input:focus-visible { outline-offset: -2px; border-radius: 14px; } /* inside the field, where nothing cuts it off */
       ::-webkit-scrollbar { display: none; }
 
-      .full { min-height: 100vh; min-height: 100dvh; }
+      /* The room there is: how tall the page can be, and what the clock and the home bar cover */
+      :root { --tall: 100vh; --vw: 1vw; --in-top: env(safe-area-inset-top); --in-bottom: env(safe-area-inset-bottom); }
+      @supports (height: 100dvh) { :root { --tall: 100dvh; } }
+      /* The phone's on its side, so the app turns back to stay upright on it */
+      :root[data-turn] { --tall: 100vw; --vw: 1vh; }
+      :root[data-turn="90"] { --in-top: env(safe-area-inset-left); --in-bottom: min(34px, env(safe-area-inset-right)); }
+      :root[data-turn="-90"] { --in-top: env(safe-area-inset-right); --in-bottom: min(34px, env(safe-area-inset-left)); }
+      [data-turn], [data-turn] body { height: 100%; overflow: hidden; }
+      [data-turn] .stage { position: fixed; top: 0; left: 0; width: 100vh; width: 100dvh; height: 100vw; min-height: 0; overflow: hidden; transform-origin: 0 0; transform: rotate(-90deg) translateX(-100%); }
+      [data-turn="-90"] .stage { transform: rotate(90deg) translateY(-100%); }
+      @media ${SIDEWAYS} { :root:not([data-turn]) .stage { visibility: hidden; } }
+
+      .full { min-height: var(--tall); }
       /* Anything that scrolls. What's in it is always a hair taller than its room, so it gives
          at both ends and springs back, even when it all fits */
       .roll { overflow-y: auto; overflow-x: hidden; overscroll-behavior-y: contain; -webkit-overflow-scrolling: touch; }
       .fill { min-height: calc(100% + 2px); touch-action: pan-y; }
-      .screen { height: 100vh; height: 100dvh; }
+      .screen { height: var(--tall); }
+      [data-turn] .doc { height: var(--tall); overflow-y: auto; overflow-x: hidden; overscroll-behavior-y: contain; -webkit-overflow-scrolling: touch; }
+      [data-turn] .doc > .full { min-height: calc(100% + 2px); }
+      [data-turn] .stage * { touch-action: none !important; } /* useSideScroll scrolls it */
       .num { font-variant-numeric: tabular-nums; }
       .d { font-family: ${FONT_NUM}; font-weight: 900; line-height: 0.95; letter-spacing: -0.004em; font-variant-numeric: tabular-nums; }
       .card { background: var(--surface); border-radius: 22px; box-shadow: var(--lift); }
       .tap { transition: transform 180ms cubic-bezier(0.2, 0.8, 0.3, 1), opacity 140ms ease; }
       .tap:active:not(:disabled) { transform: scale(0.97); opacity: 0.8; transition-duration: 60ms; }
-      .nt { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: clamp(8px, 2.8vw, 12px); }
-      .nt > * { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) 84px 104px; column-gap: clamp(8px, 2.8vw, 12px); align-items: center; width: 100%; }
+      .nt { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: clamp(8px, calc(var(--vw) * 2.8), 12px); }
+      .nt > * { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) 84px 104px; column-gap: clamp(8px, calc(var(--vw) * 2.8), 12px); align-items: center; width: 100%; }
       @supports (grid-template-columns: subgrid) { .nt > * { grid-template-columns: subgrid; } }
       .cover { position: absolute; inset: 0; z-index: 1; border-radius: 16px; transition: background 140ms ease; }
       .cover:active { background: color-mix(in srgb, var(--ink) 6%, transparent); }
@@ -115,6 +167,7 @@ function GlobalCSS() {
       @keyframes sheetUp { from { transform: translateY(100%); } }
       @keyframes draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
       @keyframes popIn { 0% { transform: scale(0.4); opacity: 0; } 65% { transform: scale(1.18); opacity: 1; } 100% { transform: scale(1); } }
+      @keyframes ring { from { box-shadow: 0 0 0 0 currentColor; opacity: 0.55; } to { box-shadow: 0 0 0 13px currentColor; opacity: 0; } }
       @keyframes tabR { from { opacity: 0; transform: translateX(34px); } }
       @keyframes tabL { from { opacity: 0; transform: translateX(-34px); } }
       @keyframes fromR { from { opacity: 0; transform: translateX(56px); } }
@@ -123,6 +176,7 @@ function GlobalCSS() {
       .rise { animation: rise 420ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
       .sheet-up { animation: sheetUp 320ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
       .pop { animation: popIn 360ms cubic-bezier(0.3, 1.4, 0.5, 1) backwards; }
+      .ring { animation: ring 1000ms ease-out 3 both; }
       .tab-r { animation: tabR 340ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
       .tab-l { animation: tabL 340ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
       .from-r { animation: fromR 300ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
@@ -131,7 +185,7 @@ function GlobalCSS() {
       @keyframes up { from { transform: translateY(115%); } }
       @keyframes fold { from { clip-path: inset(0px 0px 0px 0px round 0px); } to { clip-path: inset(var(--t) var(--r) var(--b) var(--l) round 15px); } }
       @keyframes tuck { from { transform: translate(var(--x0), var(--y0)); } to { transform: translate(var(--x1), var(--y1)) scale(var(--k)); } }
-      @keyframes rollIn { from { transform: translateX(120vw); } }
+      @keyframes rollIn { from { transform: translateX(calc(var(--vw) * 120)); } }
       .flood { animation: flood 640ms cubic-bezier(0.5, 0, 0.15, 1) backwards; }
       .up { display: block; animation: up 760ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
       .roll-in { animation: rollIn 900ms cubic-bezier(0.12, 0.9, 0.2, 1) backwards; }
@@ -327,10 +381,11 @@ const K_ACTIVE = "tac_active_v2";
 const K_OPEN = "tac_open_v2";
 const K_SETTINGS = "tac_settings_v2";
 const K_DELETED = "tac_deleted_v2";
+const K_PLACE = "tac_place_v1"; // where you were in a workout, on this device only
 const DEFAULT_SETTINGS = {
   bodyweight: 0, target: 3, theme: "system",
   notes: {}, perSide: {}, bars: {}, steps: {}, aliases: {}, routine: null,
-  recapSeen: null, lastBackup: 0, tipDismissed: false, goals: {}, name: "Peter",
+  eased: {}, held: {}, recapSeen: null, lastBackup: 0, tipDismissed: false, goals: {}, name: "Peter",
 };
 let SETTINGS = { ...DEFAULT_SETTINGS };
 let STORE_MODE = "device"; // becomes "claude" once artifact storage accepts a write
@@ -412,6 +467,13 @@ const freshDeleted = list => (Array.isArray(list) ? list : []).filter(x => x && 
 function saveDeleted(list) { const l = freshDeleted(list); writeKey(K_DELETED, l.length ? JSON.stringify(l) : null); return l; }
 async function persistActive(w) { return writeKey(K_ACTIVE, JSON.stringify(w)); }
 async function clearActiveStorage() { return writeKey(K_ACTIVE, null); }
+// The phone can close the app while it's put away between sets. This is what it takes to
+// open again on the same lift with the rest clock still going: { id, lift, rest, on }.
+const savePlace = p => (p ? lsSet(K_PLACE, JSON.stringify(p)) : lsDel(K_PLACE));
+function lastPlace(w) {
+  const p = parseJSON(lsGet(K_PLACE), null);
+  return p && w && p.id === w.id && isLive(w) ? { ...p, rest: p.rest && p.rest.endsAt > Date.now() - 15 * 60000 ? p.rest : null } : null;
+}
 
 async function loadStore() {
   const [cw, ca, co, cs, cd] = await Promise.all([K_WORKOUTS, K_ACTIVE, K_OPEN, K_SETTINGS, K_DELETED].map(cloudGet));
@@ -579,8 +641,11 @@ function parseRepTarget(repsStr) {
 //   • Once every set at your top weight hit the top of the range, the top
 //     weight goes up one step (2.5 lb) at the bottom of the range.
 //   • Coming back from 3+ weeks off: every set about 10% lighter, same reps,
-//     the first time you repeat each lift.
-// The "top" target is the one for last time's best set.
+//     the first time you repeat each lift. Always at least one step lighter.
+//   • A stuck lift you've chosen to take down: about 10% lighter with three more
+//     reps, once, then it climbs again from there.
+// The "top" target is the one for last time's best set. `more` is how many reps the
+// day asks for on top of last time, and `inc` how far the weight goes up.
 // ═══════════════════════════════════════════════════════════════════════════
 const COMEBACK_DAYS = 21;
 
@@ -625,6 +690,21 @@ function roundLoad(w, name) {
   return Math.max(0, Math.round((w - from) / step) * step + from);
 }
 
+// Taking a lift down is kept as the session it comes after, so it's for the next one only
+const easedAt = name => Number((SETTINGS.eased || {})[name]) || 0;
+function setEased(history, name, on) {
+  const eased = { ...(SETTINGS.eased || {}) };
+  if (on) eased[name] = lastTrainedAt(history, name); else delete eased[name];
+  saveSettings({ eased });
+}
+const easing = (history, name) => { const t = easedAt(name); return !!t && lastTrainedAt(history, name) === t; };
+// About a tenth off, and never less than one step. On a bodyweight lift that's a tenth of you
+// and what you add together, so most of what you add comes off.
+function tenthOff(w, name, bw) {
+  const you = bw ? CURRENT_BW : 0;
+  return Math.max(0, Math.min(roundLoad((you + w) * 0.9 - you, name), w - loadStep(name)));
+}
+
 function nextTargets(history, name, repsText, bw, now) {
   const last = findLastSessionSets(history, name);
   if (!last || !last.length) return null;
@@ -633,14 +713,15 @@ function nextTargets(history, name, repsText, bw, now) {
   const num = x => Number(x) || 0;
   const t = parseRepTarget(repsText || "8–12");
   const inc = loadStep(name);
-  const cb = liftComeback(history, name, now);
+  const cb = liftComeback(history, name, now), ease = !cb && easing(history, name);
   const topW = Math.max(...work.map(s => num(s.weight)));
   const minTopReps = Math.min(...work.filter(s => num(s.weight) === topW).map(s => num(s.reps)));
-  const increase = !cb && !!t && minTopReps >= t.max;
+  const increase = !cb && !ease && !!t && minTopReps >= t.max;
 
   const sets = last.map(s => {
     if (s.warmup) return { weight: cb ? String(roundLoad(num(s.weight) * 0.9, name)) : s.weight, reps: s.reps, warmup: true };
-    if (cb) return { weight: String(roundLoad(num(s.weight) * 0.9, name)), reps: s.reps };
+    if (cb) return { weight: String(tenthOff(num(s.weight), name, bw)), reps: s.reps };
+    if (ease) return { weight: String(tenthOff(num(s.weight), name, bw)), reps: String(t ? Math.max(num(s.reps), Math.min(num(s.reps) + 3, t.max)) : num(s.reps)) };
     if (increase && num(s.weight) === topW) return { weight: String(topW + inc), reps: String(t.min) };
     const r = num(s.reps) + 1;
     return { weight: s.weight, reps: String(t ? Math.min(r, t.max) : r) };
@@ -657,17 +738,19 @@ function nextTargets(history, name, repsText, bw, now) {
   const top = sets[bestIdx];
   const rationale = cb
     ? `back after ${cb.weeks} weeks, about 10% lighter`
+    : ease ? "10% lighter, then build back up"
     : increase
       ? `+${inc} lb, every top set hit ${t.max} last time`
       : "beat each set by a rep";
-  return { increase, comeback: !!cb, sets, top, rationale };
+  const more = sets.reduce((n, s, i) => n + (s.warmup || s.weight !== last[i].weight ? 0 : num(s.reps) - num(last[i].reps)), 0);
+  return { increase, comeback: !!cb, ease, sets, top, rationale, more, inc };
 }
 
-// Headline target for a lift: { increase, comeback, weight, reps, rationale }
+// Headline target for a lift: { increase, comeback, ease, weight, reps, rationale, more, inc }
 function recommendNextSet(history, exerciseName, targetRepsStr, bw, now) {
   const n = nextTargets(history, exerciseName, targetRepsStr, bw, now);
   if (!n || !n.top) return null;
-  return { increase: n.increase, comeback: n.comeback, weight: n.top.weight, reps: n.top.reps, rationale: n.rationale };
+  return { ...n, weight: n.top.weight, reps: n.top.reps };
 }
 
 // One point per session of a lift, oldest first. Every lift is worked out in one
@@ -860,8 +943,27 @@ function buildSets(history, name, n) {
 const placeOf = (s, i) => (s.k === undefined ? i : s.k);
 const nextPlace = sets => 1 + Math.max(-1, ...sets.map(placeOf));
 
-// The numbers an open set would be logged with: yours if you've edited it, then
-// this set's target, then what you just did. Null if there's nothing to go on.
+// What last time and today's targets have in store for a set
+function aimFor(ex, targets, i) {
+  const s = ex.sets[i], t = targets ? (targets.sets[placeOf(s, i)] || targets.sets[targets.sets.length - 1]) : null;
+  return t && !!t.warmup !== !!s.warmup ? (s.warmup ? null : targets.top) : t;
+}
+// Change the weight of one set and the ones after it that were planned at the same weight
+// follow, with the reps you got
+function ledBy(ex, targets, i) {
+  const aim = aimFor(ex, targets, i);
+  if (!aim || ex.sets[i].warmup) return null;
+  for (let j = i - 1; j >= 0; j--) {
+    const s = ex.sets[j], was = s.warmup ? null : aimFor(ex, targets, j);
+    if (!was || !(s.done || s.edited) || Number(was.weight) !== Number(aim.weight)) continue;
+    return s.weight !== "" && Number(s.reps) > 0 && Number(s.weight) !== Number(was.weight) ? s : null;
+  }
+  return null;
+}
+
+// The numbers an open set would be logged with: yours if you've edited it, then the
+// set you changed before it, then this set's target, then what you just did. Null if
+// there's nothing to go on.
 function planFor(ex, lastSets, targets, bw, i) {
   const s = ex.sets[i];
   const doneSets = ex.sets.filter(x => x.done && !x.warmup);
@@ -870,9 +972,8 @@ function planFor(ex, lastSets, targets, bw, i) {
   const filled = s.reps !== "" && (bw || s.weight !== "");
   // Sets saved by older versions came prefilled with last time's numbers
   const untouched = !s.edited && (!filled || (src && s.weight === src.weight && s.reps === src.reps));
-  let t = targets ? (targets.sets[k] || targets.sets[targets.sets.length - 1]) : null;
-  if (t && !!t.warmup !== !!s.warmup) t = s.warmup ? null : targets.top;
-  const p = untouched && t ? t : filled ? s : s.edited ? null : lastDone;
+  const t = untouched ? ledBy(ex, targets, i) || aimFor(ex, targets, i) : null;
+  const p = t || (filled ? s : s.edited ? null : lastDone);
   if (!p || !Number(p.reps)) return null;
   return { i, weight: p.weight === "" ? "0" : String(p.weight), reps: String(p.reps), warmup: !!s.warmup };
 }
@@ -1463,18 +1564,46 @@ function trackedLifts(history, minSessions = 2) {
   return out;
 }
 
-// Progressing / holding / stalled, from the smoothed e1RM series
-function liftStatus(series) {
-  const v = series.map(s => s.e1rm);
-  if (v.length < 3) return { key: "new", label: `${v.length} session${v.length === 1 ? "" : "s"} so far` };
-  const sm = smoothSeries(v);
-  const bestBefore = v.length >= 5 ? Math.max(...v.slice(0, -3)) : Infinity;
-  const recentBest = Math.max(...v.slice(-3));
-  if (v.length >= 5 && recentBest <= bestBefore) return { key: "stalled", label: "Stalled" };
-  const prev = sm[Math.max(0, sm.length - 4)];
-  if (sm[sm.length - 1] > prev * 1.01) return { key: "up", label: "Progressing" };
-  return { key: "flat", label: "Holding" };
+// How many sessions in a row a lift hasn't moved: no more weight, and at the same weight no
+// more reps, in one set or in all of them. Counted afresh after a long break, after a change
+// of units, and from when you last took it down or chose to leave it. { n, weight } once
+// that's four or more.
+const STUCK = 4;
+function setHeld(history, name) { saveSettings({ held: { ...(SETTINGS.held || {}), [name]: lastTrainedAt(history, name) } }); }
+function stuckOn(history, name) {
+  const brk = logBreak(name, exerciseTimeSeries(history, name)), eased = easedAt(name), held = Number((SETTINGS.held || {})[name]) || 0;
+  let best = null, n = 0, before = 0;
+  for (const w of [...history].reverse()) {
+    if (brk && w.startedAt < brk.t) continue;
+    const ex = (w.exercises || []).find(e => e.name === name), work = ex ? ex.sets.filter(s => s.done && !s.warmup && Number(s.reps) > 0) : [];
+    if (!work.length) continue;
+    if (before && (w.startedAt - before >= COMEBACK_DAYS * 86400000 || (before <= eased && w.startedAt > eased))) { best = null; n = 0; }
+    before = w.startedAt;
+    const top = Math.max(...work.map(s => Number(s.weight) || 0)), reps = work.filter(s => (Number(s.weight) || 0) === top).map(s => Number(s.reps));
+    const all = reps.reduce((k, r) => k + r, 0), one = Math.max(...reps), same = best && top === best.top;
+    if (!best || top > best.top || (same && (all > best.all || one > best.one))) { best = { top, all: Math.max(all, same ? best.all : 0), one: Math.max(one, same ? best.one : 0) }; n = 0; }
+    else if (w.startedAt > held) n++;
+  }
+  return n >= STUCK && !easing(history, name) && !liftComeback(history, name) ? { n, weight: best.top } : null;
 }
+// Every lift in the routine that's stuck, longest first
+function stuckLifts(history) {
+  const names = [...new Set(DAYS.flatMap(d => d.exercises.map(e => e.name)))];
+  return names.map(name => ({ name, ...stuckOn(history, name) })).filter(x => x.n).sort((x, y) => y.n - x.n);
+}
+
+// How a lift's sets stand once they're logged: the weight they were at, the next one up, and
+// how many reps short of it they are. None short, and that's the weight next time.
+function jumpAfter(ex) {
+  const work = (ex.sets || []).filter(s => s.done && !s.warmup && Number(s.reps) > 0), t = parseRepTarget(ex.targetReps || "8–12");
+  if (!work.length || !t) return null;
+  const from = Math.max(...work.map(s => Number(s.weight) || 0));
+  const toGo = work.filter(s => (Number(s.weight) || 0) === from).reduce((n, s) => n + Math.max(0, t.max - Number(s.reps)), 0);
+  return { from, to: from + loadStep(ex.name), max: t.max, min: t.min, toGo };
+}
+const earnedBy = ex => { const j = jumpAfter(ex); return j && !j.toGo ? j : null; };
+// A weight in words: "55 lb", "+12.5 lb" on top of you, "bodyweight"
+const inLb = (w, bw) => (!bw ? `${w} lb` : Number(w) > 0 ? `+${w} lb` : "bodyweight");
 
 // How much a lift has gone up. Every percentage in the app is worked out this way:
 // the best set of the latest sessions against the best set of the first ones, up to
@@ -1508,24 +1637,29 @@ function strengthIndex(history, weeks = 12) {
   let lifts = trackedLifts(win.list, 2);
   if (lifts.length < 1) return null;
   lifts = lifts.slice(0, 6);
-  const base = l => bestOf(l.series.slice(0, edgeSize(l.series))).best.e;
+  const size = new Map(lifts.map(l => [l, edgeSize(l.series)])), base = new Map(lifts.map(l => [l, bestOf(l.series.slice(0, size.get(l))).best.e]));
   const change = avg(lifts.map(l => liftChange(l.series)));
   // The line stops at your last session; a gap isn't drawn as a plateau
   const lastAt = Math.max(...lifts.map(l => l.series[l.series.length - 1].date));
   const nWeeks = Math.min(260, Math.max(1, Math.ceil((lastAt + 1 - win.start.getTime()) / (7 * 86400000))));
+  // One point per week, starting at zero. Three weeks or more without training leave a gap,
+  // and the point after it says how long you were off. From there only what you've done since
+  // counts, once there's enough of it.
+  const back = new Map(lifts.map(l => [l, l.series.map((s, i) => i).filter(i => i && l.series[i].date - l.series[i - 1].date >= COMEBACK_DAYS * 86400000 && l.series.length - i >= size.get(l))]));
   const points = [];
+  let idle = 0;
   for (let i = 0; i < nWeeks; i++) {
-    const end = addDays(win.start, 7 * (i + 1)).getTime();
+    const from = addDays(win.start, 7 * i).getTime(), end = addDays(win.start, 7 * (i + 1)).getTime();
+    if (!win.list.some(w => w.startedAt >= from && w.startedAt < end)) { idle++; continue; }
     const ratios = [];
     for (const l of lifts) {
-      const upTo = l.series.filter(s => s.date < end);
-      if (upTo.length) ratios.push(bestOf(upTo.slice(-edgeSize(l.series))).best.e / base(l));
+      const n = l.series.filter(s => s.date < end).length, k = size.get(l);
+      if (n) ratios.push(n <= k ? 1 : bestOf(l.series.slice(Math.max(n - k, 0, ...back.get(l).filter(i => i < n)), n)).best.e / base.get(l));
     }
-    if (ratios.length) points.push({ t: addDays(win.start, 7 * i).getTime(), v: 100 * avg(ratios) });
+    if (ratios.length) points.push({ t: from, v: 100 * avg(ratios), ...(idle >= 3 && points.length ? { off: idle } : {}) });
+    idle = 0;
   }
-  // Collapse runs of identical weeks so long gaps don't draw as flat plateaus
-  const compact = points.filter((p, i) => i === 0 || i === points.length - 1 || Math.abs(p.v - points[i - 1].v) > 1e-9);
-  return { points: compact, change, lifts, label: win.label, short: compact.length < 2, lastAt };
+  return { points, change, lifts, label: win.label, short: points.length < 2, lastAt };
 }
 
 // Goals: a working weight at the bottom of the rep range, projected from the e1RM trend
@@ -1568,25 +1702,6 @@ function goalText(g) {
   };
 }
 
-// Days since each muscle was last trained as a main mover
-function recoveryMap(history) {
-  const out = {};
-  const now = Date.now();
-  for (const m of MUSCLES) out[m] = null;
-  for (const w of history) {
-    for (const ex of w.exercises || []) {
-      if (!ex.sets.some(s => s.done && !s.warmup)) continue;
-      const wts = muscleWeights(ex.name);
-      for (const m in wts) {
-        if (wts[m] < 1 || !(m in out)) continue;
-        const d = Math.floor((mondayOfDay(now) - mondayOfDay(w.startedAt)) / 86400000);
-        if (out[m] === null || d < out[m]) out[m] = d;
-      }
-    }
-  }
-  return out;
-}
-
 // Last week's recap for the Monday card
 function weekRecap(history, weekStart) {
   const ws = history.filter(w => w.startedAt >= weekStart.getTime() && w.startedAt < addDays(weekStart, 7).getTime());
@@ -1625,19 +1740,6 @@ function streakAtRisk(history, target) {
   const need = target - done;
   if (daysLeft > need + 1 || need > daysLeft) return null; // only when it's close and still savable
   return { need, streak: past, daysLeft };
-}
-
-// The day's main muscles trained within 48h, if any (null = rested)
-function readinessFor(history, day) {
-  const rec = recoveryMap(history);
-  const muscles = new Set();
-  day.exercises.forEach(e => { const w = muscleWeights(e.name); for (const m in w) if (w[m] >= 1) muscles.add(m); });
-  let worst = null;
-  for (const m of muscles) {
-    const d = rec[m];
-    if (d !== null && d < 2 && (!worst || d < worst.d)) worst = { m, d };
-  }
-  return worst;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1852,15 +1954,19 @@ const BODY_BACK = [
   [null, "M16 396 L29 396 C33 401 36 406 33 410 L17 410 C14 406 14 400 16 396 Z"],
 ];
 
+// The Mondays of your latest weeks with training in them, newest first. This week counts
+// once it's over, unless it's all there is.
+function trainingWeeks(history, n) {
+  const now = mondayOf(Date.now()).getTime(), all = [...new Set(history.map(w => mondayOf(w.startedAt).getTime()))].sort((x, y) => y - x), past = all.filter(t => t !== now);
+  return (past.length ? past : all).slice(0, n);
+}
 function muscleOverview(history, weeks = 12) {
   const win = progressWindow(history, weeks);
   const lifts = trackedLifts(win.list, 2);
-  const lastAt = win.list.length ? Math.max(...win.list.map(w => w.startedAt)) : Date.now();
-  const end = addDays(mondayOf(lastAt), 7);
-  const sets = setsByMuscle(history, addDays(end, -28), end);
+  const weekly = trainingWeeks(history, 4).map(t => setsByMuscle(history, new Date(t), addDays(t, 7)));
   return Object.fromEntries(MUSCLES.map(m => {
     const ls = lifts.filter(l => muscleFor(l.name) === m).map(l => ({ name: l.name, pct: liftChange(l.series) })).sort((x, y) => y.pct - x.pct);
-    return [m, { strength: ls.length ? avg(ls.map(l => l.pct)) : null, weekly: (sets[m] || 0) / 4, lifts: ls }];
+    return [m, { strength: ls.length ? avg(ls.map(l => l.pct)) : null, weekly: avg(weekly.map(x => x[m])), lifts: ls }];
   }));
 }
 // ═══════════════════════════════════════════════════════════════════════════
@@ -2043,23 +2149,45 @@ function monthGains(history) {
 // ═══════════════════════════════════════════════════════════════════════════
 // FEEL — haptics, screen slides, rolling numbers
 // ═══════════════════════════════════════════════════════════════════════════
-// A light tap. iPhones have no vibration for web apps, but toggling a hidden
-// switch gives the system tap on versions that allow it; elsewhere it's a no-op.
-let hapticLabel = null;
-function haptic() {
+// The light tap you feel. An iPhone only gives it to a web page when a finger lands on the label
+// of a switch, so a button meant to be felt carries one (Tick): clear, over its whole face, with
+// the switch inside it hidden. Elsewhere it's a short buzz.
+function haptic() { try { if (navigator.vibrate && (!navigator.userActivation || navigator.userActivation.hasBeenActive)) navigator.vibrate(8); } catch {} }
+const CAN_TICK = typeof HTMLInputElement !== "undefined" && "switch" in HTMLInputElement.prototype;
+const Tick = () => (CAN_TICK ? <label data-tick="" aria-hidden="true" style={{ position: "absolute", inset: 0, borderRadius: "inherit" }}><input type="checkbox" switch="" onClick={e => e.stopPropagation()} style={{ position: "absolute", visibility: "hidden" }} /></label> : null);
+// For a press that takes its own button away: it's felt first, then it happens. `now` is
+// anything that can't wait.
+const felt = (fn, now) => (CAN_TICK ? () => { if (now) now(); setTimeout(fn, 0); } : fn);
+
+// Rest is up: two soft notes. They play along with your music and stay quiet on silent.
+// A phone only lets a page make sound after a tap, so logging a set gets it ready.
+let SOUND = null, soundOff = 0;
+function wakeSound() {
+  clearTimeout(soundOff);
   try {
-    if (navigator.vibrate) { navigator.vibrate(8); return; }
-    if (!("switch" in HTMLInputElement.prototype)) return;
-    if (!hapticLabel) {
-      hapticLabel = document.createElement("label");
-      hapticLabel.setAttribute("aria-hidden", "true");
-      hapticLabel.style.display = "none";
-      const i = document.createElement("input");
-      i.type = "checkbox"; i.setAttribute("switch", ""); i.tabIndex = -1;
-      hapticLabel.appendChild(i);
-      document.body.appendChild(hapticLabel);
-    }
-    hapticLabel.click();
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx || SETTINGS.chime === false) return;
+    if (navigator.audioSession) navigator.audioSession.type = "ambient";
+    if (!SOUND || SOUND.state === "closed") SOUND = new Ctx();
+    SOUND.resume().catch(() => {});
+  } catch {}
+}
+const hush = () => { if (SOUND && SOUND.state === "running") SOUND.suspend().catch(() => {}); };
+function chime() {
+  try {
+    if (!SOUND || SOUND.state !== "running" || SETTINGS.chime === false) return;
+    const t0 = SOUND.currentTime + 0.02;
+    [[659.25, 0], [987.77, 0.17]].forEach(([f, at]) => [[1, 0.3], [2, 0.05]].forEach(([k, loud]) => {
+      const o = SOUND.createOscillator(), g = SOUND.createGain(), t = t0 + at;
+      o.frequency.value = f * k;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(loud, t + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 1.1);
+      o.connect(g).connect(SOUND.destination);
+      o.start(t);
+      o.stop(t + 1.15);
+    }));
+    soundOff = setTimeout(hush, 1700); // nothing plays between sets, so it rests too
   } catch {}
 }
 const calmMotion = () => { try { return window.matchMedia("(prefers-reduced-motion: reduce)").matches; } catch { return false; } };
@@ -2067,15 +2195,168 @@ const calmMotion = () => { try { return window.matchMedia("(prefers-reduced-moti
 // Every page scrolls in a box of its own (see .roll), so it gives at both ends wherever the
 // app is running. Opened from the Home Screen the page itself scrolls instead: the phone
 // does the same there, and a tap on the clock still goes to the top.
+// On its side it's back to a box there too, since the page has been turned (.doc).
 const INSTALLED = typeof navigator !== "undefined" && navigator.standalone === true;
-const pageBox = () => (!INSTALLED && document.querySelector("[data-page]")) || document.scrollingElement || document.documentElement;
+const pageBox = () => ((!INSTALLED || TURN) && document.querySelector("[data-page]")) || document.scrollingElement || document.documentElement;
 const pageY = () => Math.max(0, pageBox().scrollTop);
 const pageTo = (y, smooth) => pageBox().scrollTo({ top: y, behavior: smooth ? "smooth" : "auto" });
-const Page = ({ own, children }) => (INSTALLED || own ? <div className="full">{children}</div> : <div data-page="" className="roll screen"><div className="fill">{children}</div></div>);
+const Page = ({ own, children }) => (own ? <div className="full">{children}</div> : <div data-page="" className={INSTALLED ? "doc" : "roll screen"}><div className={INSTALLED ? "full" : "fill"}>{children}</div></div>);
+
+// Holds the app upright on the phone (see SIDEWAYS), and keeps your place on the page
+function useUpright() {
+  const [, redraw] = useState(0);
+  useLayoutEffect(() => {
+    const root = document.documentElement, timers = [];
+    let kept = [], w = viewW();
+    const keep = () => { if (!!TURN === sideways()) { const b = pageBox(); kept = [b, b.scrollTop]; } };
+    // iOS can leave a web app's page sitting low after a turn. Writing the viewport tag again
+    // makes it lay the page out afresh.
+    const settle = () => {
+      const m = document.querySelector('meta[name="viewport"]'), v = window.visualViewport;
+      if (!m || !/viewport-fit/.test(m.content) || !(window.scrollY < 0 || (v && v.pageTop < 0) || root.clientHeight < window.innerHeight - 1)) return;
+      const was = m.content;
+      m.content = was.replace(/,?\s*viewport-fit=[a-z]+/, "");
+      timers.push(setTimeout(() => { m.content = was; }, 50));
+    };
+    const turn = () => {
+      const o = typeof window.orientation === "number" ? window.orientation : window.screen.orientation ? window.screen.orientation.angle : 90;
+      const to = !sideways() ? 0 : o === -90 || o === 270 ? -90 : 90;
+      if (to === TURN) return;
+      const b = pageBox(), y = kept[0] === b ? kept[1] : b.scrollTop, moves = INSTALLED && !to !== !TURN; // something else scrolls now
+      TURN = to;
+      if (to) root.dataset.turn = to; else delete root.dataset.turn;
+      if (moves) pageTo(y);
+      if (viewW() !== w) { w = viewW(); redraw(n => n + 1); }
+      window.dispatchEvent(new Event("resize")); // whatever measured itself mid-turn measures again
+      [80, 400, 1100].forEach(ms => timers.push(setTimeout(settle, ms)));
+    };
+    turn();
+    const mq = window.matchMedia ? window.matchMedia(SIDEWAYS) : null;
+    window.addEventListener("scroll", keep, { capture: true, passive: true });
+    window.addEventListener("resize", turn);
+    window.addEventListener("orientationchange", turn);
+    if (mq && mq.addEventListener) mq.addEventListener("change", turn);
+    return () => {
+      timers.forEach(clearTimeout);
+      window.removeEventListener("scroll", keep, true);
+      window.removeEventListener("resize", turn);
+      window.removeEventListener("orientationchange", turn);
+      if (mq && mq.removeEventListener) mq.removeEventListener("change", turn);
+    };
+  }, []);
+}
+
+// The phone's own scrolling doesn't follow a page that's been turned, so on its side this
+// stands in for it: the same drag, the same coasting, and the same give at the ends.
+function useSideScroll() {
+  useEffect(() => {
+    const AXIS = { y: ["overflowY", "scrollHeight", "clientHeight", "scrollTop"], x: ["overflowX", "scrollWidth", "clientWidth", "scrollLeft"] };
+    let d = null, on = null, raf = 0; // a finger down, what's being scrolled, and its coasting
+    const longest = (b, k) => b[AXIS[k][1]] - b[AXIS[k][2]];
+    const find = (el, k) => {
+      for (; el && el.parentElement; el = el.parentElement) {
+        const s = getComputedStyle(el);
+        if (/auto|scroll/.test(s[AXIS[k][0]]) && longest(el, k) > 1) return el;
+        if (s.position === "fixed") return null; // it isn't on the page behind it
+      }
+      return null;
+    };
+    // Past an end, room opens up there
+    const put = v => {
+      const { b, k, max } = on, first = b.firstElementChild, last = b.lastElementChild;
+      on.at = v;
+      if (k === "y") { first.style.marginTop = v < 0 ? `${-v}px` : ""; last.style.marginBottom = v > max ? `${v - max}px` : ""; }
+      b[AXIS[k][3]] = k === "y" ? Math.max(0, v) : Math.max(0, Math.min(max, v));
+    };
+    const over = () => { if (!on) return; if (on.snap) on.b.style.scrollSnapType = on.snap; put(Math.max(0, Math.min(on.max, on.at))); on = null; };
+    const stop = () => { cancelAnimationFrame(raf); raf = 0; };
+    const run = step => { // until step says it's done, or hands over to something else
+      let last = performance.now();
+      const f = now => {
+        const next = step(Math.min(34, now - last));
+        last = now;
+        if (next === true) { raf = requestAnimationFrame(f); return; }
+        raf = 0;
+        if (next) next(); else over();
+      };
+      raf = requestAnimationFrame(f);
+    };
+    // Springs to `to`, carrying the speed it had
+    const spring = (to, v) => {
+      let x = on.at - to, t = 0;
+      const x0 = x, w = 1 / 85;
+      run(dt => { t += dt; x = (x0 + (v + w * x0) * t) * Math.exp(-w * t); put(to + x); return Math.abs(x) > 0.4 || t < 60; });
+    };
+    const coast = v => run(dt => {
+      const x = on.at + v * dt;
+      if (x < 0 || x > on.max) { const to = x < 0 ? 0 : on.max; put(to); return () => spring(to, v * 0.7); }
+      put(x);
+      v *= Math.pow(0.998, dt);
+      return Math.abs(v) > 0.02;
+    });
+
+    const start = e => {
+      if (!TURN || e.touches.length !== 1) { d = null; return; }
+      const f = finger(e.touches[0]), caught = !!raf;
+      if (raf) { stop(); over(); }
+      d = { x: f.x, y: f.y, el: e.target, caught, k: null, v: 0, last: 0, t: performance.now() };
+    };
+    const move = e => {
+      if (!d) return;
+      if (e.defaultPrevented || rowSliding || !TURN) { d = null; return; } // something else has it
+      const f = finger(e.touches[0]), now = performance.now();
+      if (!d.k) {
+        const dx = f.x - d.x, dy = f.y - d.y;
+        if (Math.hypot(dx, dy) < 8) return;
+        const k = Math.abs(dy) >= Math.abs(dx) ? "y" : "x", b = d.el.closest("[data-grip]") ? null : find(d.el, k);
+        if (!b) { d = null; return; }
+        d.k = k;
+        d.last = f[k];
+        on = { b, k, max: longest(b, k), at: b[AXIS[k][3]], snap: k === "x" ? b.style.scrollSnapType : "" };
+        if (on.snap) b.style.scrollSnapType = "none";
+        d.from = on.at + f[k];
+        // To what's under the finger, this ends the touch
+        d.el.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, isPrimary: true, pointerType: "touch" }));
+        document.documentElement.dataset.sliding = "";
+      }
+      if (e.cancelable) e.preventDefault();
+      const to = d.from - f[d.k];
+      put(to < 0 ? give(to) : to > on.max ? on.max + give(to - on.max) : to);
+      d.v = d.v * 0.4 + ((d.last - f[d.k]) / Math.max(1, now - d.t)) * 0.6; // px/ms
+      d.last = f[d.k];
+      d.t = now;
+    };
+    const end = e => {
+      const was = d;
+      d = null;
+      if (!was) return;
+      if (!was.k) {
+        if (!was.caught || e.type !== "touchend") return;
+        // A touch that catches it doesn't press what's underneath
+        const eat = ev => { ev.stopPropagation(); ev.preventDefault(); };
+        window.addEventListener("click", eat, { capture: true, once: true });
+        setTimeout(() => window.removeEventListener("click", eat, true), 400);
+        return;
+      }
+      delete document.documentElement.dataset.sliding;
+      const v = performance.now() - was.t > 80 ? 0 : was.v;
+      if (on.at < 0 || on.at > on.max) { spring(on.at < 0 ? 0 : on.max, v * 0.3); return; }
+      if (!on.snap) { if (Math.abs(v) > 0.05) coast(v); else over(); return; }
+      const pad = parseFloat(getComputedStyle(on.b).scrollPaddingLeft) || 0, goal = on.at + v * 260; // rests with a card at the edge
+      const stops = [...on.b.children].map(x => Math.max(0, Math.min(on.max, x.offsetLeft - on.b.offsetLeft - pad)));
+      spring(stops.reduce((a, s) => (Math.abs(s - goal) < Math.abs(a - goal) ? s : a), stops[0] || 0), v);
+    };
+    window.addEventListener("touchstart", start, { passive: true });
+    window.addEventListener("touchmove", move, { passive: false });
+    window.addEventListener("touchend", end);
+    window.addEventListener("touchcancel", end);
+    return () => { stop(); window.removeEventListener("touchstart", start); window.removeEventListener("touchmove", move); window.removeEventListener("touchend", end); window.removeEventListener("touchcancel", end); };
+  }, []);
+}
 
 // How far something gives when it's pulled past its end: less the further you go, by the
 // same rule the phone uses
-const give = (d, room = window.innerHeight) => Math.sign(d) * room * (1 - 1 / ((Math.abs(d) * 0.55) / room + 1));
+const give = (d, room = viewH()) => Math.sign(d) * room * (1 - 1 / ((Math.abs(d) * 0.55) / room + 1));
 const SPRING = "cubic-bezier(0.2, 0.9, 0.25, 1)"; // letting go of it
 
 // Lets a panel be pulled from anywhere on it. Down, it follows your finger, and far enough
@@ -2090,27 +2371,27 @@ function usePull(panel, onAway, far = 110) {
     let d = null, y = 0, ease = "", t = 0;
     const put = v => { y = v; el.style.transform = `translateY(${v}px)`; };
     const start = e => {
-      const f = e.touches[0], l = e.target.closest(".roll");
-      d = e.touches.length === 1 ? { x: f.clientX, y: f.clientY, from: f.clientY, list: el.contains(l) ? l : null, on: false, v: 0, last: f.clientY, at: performance.now() } : null;
+      const f = finger(e.touches[0]), l = e.target.closest(".roll");
+      d = e.touches.length === 1 ? { x: f.x, y: f.y, from: f.y, list: el.contains(l) ? l : null, on: false, v: 0, last: f.y, at: performance.now() } : null;
     };
     const move = e => {
       if (!d) return;
-      const f = e.touches[0], dx = f.clientX - d.x, dy = f.clientY - d.y, now = performance.now();
+      const f = finger(e.touches[0]), dx = f.x - d.x, dy = f.y - d.y, now = performance.now();
       if (!d.on) {
         if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
         const l = d.list, long = l && l.scrollHeight - l.clientHeight > 2;
         if (!e.cancelable || rowSliding || Math.abs(dx) >= Math.abs(dy) || (long && (dy < 0 || l.scrollTop > 1))) { d = null; return; }
         d.on = true;
-        d.y = f.clientY;
+        d.y = f.y;
         clearTimeout(t);
         if (!ease) ease = el.style.transition || "none";
         Object.assign(el.style, { animation: "none", transition: "none" });
       }
       e.preventDefault();
-      d.v = d.v * 0.5 + ((f.clientY - d.last) / Math.max(1, now - d.at)) * 0.5; // smoothed px/ms
-      d.last = f.clientY;
+      d.v = d.v * 0.5 + ((f.y - d.last) / Math.max(1, now - d.at)) * 0.5; // smoothed px/ms
+      d.last = f.y;
       d.at = now;
-      const by = f.clientY - d.y;
+      const by = f.y - d.y;
       put(by > 0 ? by : give(by));
     };
     const end = () => {
@@ -2147,7 +2428,7 @@ function slide(dir, fn, y = 0) {
     setTimeout(finish, 250); // never leave the screen frozen
     fn();
   });
-  if (!document.startViewTransition || calmMotion()) { swap(); return; }
+  if (!document.startViewTransition || calmMotion() || TURN) { swap(); return; }
   const root = document.documentElement;
   root.dataset.nav = dir;
   try {
@@ -2287,7 +2568,7 @@ function Sheet({ title, sub, onClose, children, z = 900, still, flush }) {
     <div ref={s.back} className={still ? undefined : "fade"} onClick={s.close} style={{ position: "fixed", inset: 0, zIndex: z, background: "rgba(12,14,17,0.42)", display: "flex", alignItems: "flex-end", touchAction: "none" }}>
       <div
         ref={s.panel} role="dialog" aria-modal="true" aria-label={title} className={`sheet-up${still ? " no-enter" : ""}`} onClick={e => e.stopPropagation()}
-        style={{ position: "relative", width: "100%", maxWidth: 480, margin: "0 auto", maxHeight: "92vh", display: "flex", flexDirection: "column", overflow: "hidden", background: c.bg, borderRadius: "30px 30px 0 0", boxShadow: `var(--sheet), 0 200px 0 ${c.bg}`, touchAction: "none" }}
+        style={{ position: "relative", width: "100%", maxWidth: 480, margin: "0 auto", maxHeight: `min(calc(var(--tall) * 0.92), calc(var(--tall) - ${barTop}))`, display: "flex", flexDirection: "column", overflow: "hidden", background: c.bg, borderRadius: "30px 30px 0 0", boxShadow: `var(--sheet), 0 200px 0 ${c.bg}`, touchAction: "none" }}
       >
         <div style={{ flexShrink: 0, paddingTop: 9 }}>
           <Grabber />
@@ -2299,7 +2580,7 @@ function Sheet({ title, sub, onClose, children, z = 900, still, flush }) {
             <RoundBtn label="Close" onClick={s.close} size={36} lift><X size={18} strokeWidth={2.6} /></RoundBtn>
           </div>
         </div>
-        <div ref={list} className="roll"><div style={{ display: "flow-root", padding: `0 ${flush ? 0 : 16}px calc(env(safe-area-inset-bottom) + 22px)` }}>{typeof children === "function" ? children(s.close) : children}</div></div>
+        <div ref={list} className="roll"><div style={{ display: "flow-root", padding: `0 ${flush ? 0 : 16}px calc(var(--in-bottom) + 22px)` }}>{typeof children === "function" ? children(s.close) : children}</div></div>
       </div>
     </div>
   );
@@ -2312,7 +2593,7 @@ function Menu({ title, message, actions, onDismiss, plain, tone = PROG }) {
   const main = actions.filter(x => x.variant !== "cancel"), cancel = actions.find(x => x.variant === "cancel");
   const primary = main.findIndex(x => x.variant !== "danger");
   return (
-    <div ref={s.back} className="fade" onClick={s.close} style={{ position: "fixed", inset: 0, zIndex: 999, background: "rgba(12,14,17,0.42)", display: "flex", alignItems: "flex-end", justifyContent: "center", padding: "0 10px calc(env(safe-area-inset-bottom) + 10px)", touchAction: "none" }}>
+    <div ref={s.back} className="fade" onClick={s.close} style={{ position: "fixed", inset: 0, zIndex: 999, background: "rgba(12,14,17,0.42)", display: "flex", alignItems: "flex-end", justifyContent: "center", padding: "0 10px calc(var(--in-bottom) + 10px)", touchAction: "none" }}>
       <div ref={s.panel} role="dialog" aria-modal="true" aria-label={title || "Options"} className="sheet-up" onClick={e => e.stopPropagation()} style={{ width: "100%", maxWidth: 460, background: c.surface, borderRadius: 30, boxShadow: "var(--sheet)", padding: "9px 12px 12px", touchAction: "none" }}>
         <div style={{ padding: "0 10px 14px" }}>
           <Grabber />
@@ -2324,11 +2605,12 @@ function Menu({ title, message, actions, onDismiss, plain, tone = PROG }) {
             {main.map((x, i) => {
               const Icon = x.icon;
               return (
-                <button key={i} onClick={x.fn} aria-pressed={x.on === undefined ? undefined : x.on} className="tap" style={{ width: "100%", minHeight: 54, display: "flex", alignItems: "center", gap: 14, padding: "8px 16px", fontSize: 16, fontWeight: 550, color: x.variant === "danger" ? c.danger : c.ink, borderTop: i ? `1px solid ${c.line}` : "none" }}>
+                <button key={i} onClick={x.fn} aria-pressed={x.on === undefined ? undefined : x.on} className="tap" style={{ position: "relative", width: "100%", minHeight: 54, display: "flex", alignItems: "center", gap: 14, padding: "8px 16px", fontSize: 16, fontWeight: 550, color: x.variant === "danger" ? c.danger : c.ink, borderTop: i ? `1px solid ${c.line}` : "none" }}>
                   {x.dot ? <DayDot day={x.dot} /> : Icon ? <Icon size={20} strokeWidth={2} style={{ flexShrink: 0, opacity: 0.8 }} /> : null}
                   <span style={{ flex: 1 }}>{x.label}</span>
                   {x.value ? <span style={{ color: c.ink3 }}>{x.value}</span> : null}
                   {x.on !== undefined ? <Switch on={x.on} /> : null}
+                  {x.on !== undefined || x.value ? <Tick /> : null}
                 </button>
               );
             })}
@@ -2351,7 +2633,7 @@ function Toast({ text, undo, up, onClose }) {
   useEffect(() => { const t = setTimeout(() => setOut(true), 7000); return () => clearTimeout(t); }, []);
   useEffect(() => { if (!out) return; const t = setTimeout(onClose, 200); return () => clearTimeout(t); }, [out]);
   return (
-    <div role="status" style={{ position: "fixed", zIndex: 960, left: 0, right: 0, bottom: `calc(env(safe-area-inset-bottom) + ${up}px)`, display: "flex", justifyContent: "center", padding: "0 16px", pointerEvents: "none", transition: `bottom 260ms ${EASE}` }}>
+    <div role="status" style={{ position: "fixed", zIndex: 960, left: 0, right: 0, bottom: `calc(var(--in-bottom) + ${up}px)`, display: "flex", justifyContent: "center", padding: "0 16px", pointerEvents: "none", transition: `bottom 260ms ${EASE}` }}>
       <div className="rise" style={{ pointerEvents: out ? "none" : "auto", display: "flex", alignItems: "center", gap: 14, minWidth: 0, height: 52, padding: "0 6px 0 20px", borderRadius: 99, background: "var(--pop)", boxShadow: "var(--float)", fontSize: 16, fontWeight: 600, opacity: out ? 0 : 1, transform: out ? "translateY(10px)" : "none", transition: "opacity 180ms ease, transform 180ms ease" }}>
         <span className="clip">{text}</span>
         <button onClick={() => { haptic(); undo(); setOut(true); }} className="tap" style={{ height: 40, padding: "0 18px", borderRadius: 99, background: c.sunken, fontWeight: 650, flexShrink: 0 }}>Undo</button>
@@ -2361,11 +2643,12 @@ function Toast({ text, undo, up, onClose }) {
 }
 
 // `tone` sits on a colored tile, `lift` on the page itself
-function RoundBtn({ label, onClick, children, tone, lift, size = 40, style, ...rest }) {
+function RoundBtn({ label, onClick, children, tone, lift, tick, size = 40, style, ...rest }) {
   return (
     <button onClick={onClick} aria-label={label} title={label} className="tap" {...rest} style={{ ...center, position: "relative", width: size, height: size, borderRadius: 99, flexShrink: 0, background: tone ? a(tone.on, 15) : lift ? c.surface : c.sunken, color: tone ? tone.on : c.ink, boxShadow: lift ? "var(--lift)" : "none", ...style }}>
       <span aria-hidden="true" style={{ position: "absolute", inset: Math.min(0, (size - 44) / 2) }} />
       {children}
+      {tick ? <Tick /> : null}
     </button>
   );
 }
@@ -2382,7 +2665,7 @@ function Btn({ kind = "soft", tone = PROG, onClick, disabled, children, style, l
     plain: { color: c.ink2 },
   }[kind];
   return (
-    <button onClick={onClick} disabled={disabled} aria-label={label} className="tap" style={{ ...center, gap: 8, width: size === "s" ? "auto" : "100%", height: size === "l" ? 54 : size === "m" ? 48 : 40, padding: size === "s" ? "0 16px" : "0 14px", borderRadius: size === "s" ? 99 : 18, fontSize: size === "l" ? 17 : 15, fontWeight: 650, letterSpacing: "-0.01em", ...look, ...(disabled ? { background: c.sunken, color: c.ink4 } : null), ...style }}>{children}</button>
+    <button onClick={onClick} disabled={disabled} aria-label={label} className="tap" style={{ ...center, position: "relative", gap: 8, width: size === "s" ? "auto" : "100%", height: size === "l" ? 54 : size === "m" ? 48 : 40, padding: size === "s" ? "0 16px" : "0 14px", borderRadius: size === "s" ? 99 : 18, fontSize: size === "l" ? 17 : 15, fontWeight: 650, letterSpacing: "-0.01em", ...look, ...(disabled ? { background: c.sunken, color: c.ink4 } : null), ...style }}>{children}{disabled ? null : <Tick />}</button>
   );
 }
 
@@ -2392,7 +2675,7 @@ function Segmented({ options, value, onChange, style, tone, tall }) {
     <div style={{ position: "relative", display: "flex", background: tone ? a(tone.on, 14) : c.sunken, borderRadius: 14, padding: 3, ...style }}>
       <div aria-hidden="true" style={{ position: "absolute", top: 3, bottom: 3, left: 3, width: `calc((100% - 6px) / ${options.length})`, borderRadius: tall ? 15 : 11, background: tone ? a(tone.on, 22) : "var(--thumb)", boxShadow: tone ? "none" : "0 1px 3px rgba(0,0,0,0.12)", transform: `translateX(${i * 100}%)`, transition: `transform 320ms ${EASE}` }} />
       {options.map(o => (
-        <button key={o.value} onClick={() => { if (o.value !== value) haptic(); onChange(o.value); }} aria-pressed={value === o.value} className="tap" style={{ ...center, gap: 7, position: "relative", flex: 1, minWidth: 0, height: tall ? 48 : 36, fontSize: 14, fontWeight: 650, whiteSpace: "nowrap", color: tone ? tone.on : value === o.value ? c.ink : c.ink3, opacity: tone && value !== o.value ? 0.78 : 1 }}>{o.icon ? <o.icon size={17} strokeWidth={2.2} /> : null}{o.label}</button>
+        <button key={o.value} onClick={() => { if (o.value !== value) haptic(); onChange(o.value); }} aria-pressed={value === o.value} className="tap" style={{ ...center, gap: 7, position: "relative", flex: 1, minWidth: 0, height: tall ? 48 : 36, fontSize: 14, fontWeight: 650, whiteSpace: "nowrap", color: tone ? tone.on : value === o.value ? c.ink : c.ink3, opacity: tone && value !== o.value ? 0.78 : 1 }}>{o.icon ? <o.icon size={17} strokeWidth={2.2} /> : null}{o.label}<Tick /></button>
       ))}
     </div>
   );
@@ -2405,7 +2688,7 @@ function Chips({ options, value, onChange, style, height = 38, label }) {
       {options.map(o => {
         const on = o.value === value;
         return (
-          <button key={o.value} onClick={() => { if (!on) haptic(); onChange(o.value); }} aria-pressed={on} className="tap" style={{ height, padding: "0 15px", borderRadius: 99, fontSize: 14, fontWeight: 650, whiteSpace: "nowrap", background: on ? (o.tone ? o.tone.color : c.ink2) : c.surface, color: on ? (o.tone ? o.tone.on : c.bg) : c.ink2, boxShadow: on ? "none" : "var(--lift)", transition: "background 180ms ease, color 180ms ease" }}>{o.label}</button>
+          <button key={o.value} onClick={() => { if (!on) haptic(); onChange(o.value); }} aria-pressed={on} className="tap" style={{ position: "relative", height, padding: "0 15px", borderRadius: 99, fontSize: 14, fontWeight: 650, whiteSpace: "nowrap", background: on ? (o.tone ? o.tone.color : c.ink2) : c.surface, color: on ? (o.tone ? o.tone.on : c.bg) : c.ink2, boxShadow: on ? "none" : "var(--lift)", transition: "background 180ms ease, color 180ms ease" }}>{o.label}<Tick /></button>
         );
       })}
     </div>
@@ -2429,7 +2712,7 @@ const H2 = ({ children, aside, onAside, style }) => (
 const Foot = ({ children, style }) => <p style={{ fontSize: 13, color: c.ink3, lineHeight: 1.45, margin: "10px 20px 0", textWrap: "balance", ...style }}>{children}</p>;
 
 // One line in a grouped list
-function Row({ icon: Icon, lead, title, sub, value, onClick, chevron = !!onClick, first, children, danger, style, label }) {
+function Row({ icon: Icon, lead, title, sub, value, onClick, chevron = !!onClick, first, children, danger, style, label, tick }) {
   const inner = (
     <>
       {Icon ? <Icon size={21} strokeWidth={2} color={danger ? c.danger : c.ink3} style={{ flexShrink: 0 }} /> : lead || null}
@@ -2440,19 +2723,20 @@ function Row({ icon: Icon, lead, title, sub, value, onClick, chevron = !!onClick
       {value !== undefined ? <span className="num" style={{ fontSize: 15, color: c.ink3, flexShrink: 0 }}>{value}</span> : null}
       {children}
       {chevron ? <ChevronRight size={18} strokeWidth={2.2} color={c.ink4} style={{ flexShrink: 0, marginRight: -4 }} /> : null}
+      {tick ? <Tick /> : null}
     </>
   );
-  const css = { width: "100%", display: "flex", alignItems: "center", gap: 14, minHeight: 58, padding: "10px 16px", borderTop: first ? "none" : `1px solid ${c.hair}`, ...style };
+  const css = { position: "relative", width: "100%", display: "flex", alignItems: "center", gap: 14, minHeight: 58, padding: "10px 16px", borderTop: first ? "none" : `1px solid ${c.hair}`, ...style };
   return onClick ? <button onClick={onClick} aria-label={label} className="tap" style={css}>{inner}</button> : <div style={css}>{inner}</div>;
 }
 
 function Stepper({ value, onChange, min, max, label }) {
-  const b = on => ({ ...center, width: 44, height: 40, color: on ? c.ink : c.ink4 });
+  const b = on => ({ ...center, position: "relative", width: 44, height: 40, color: on ? c.ink : c.ink4 });
   return (
     <div style={{ display: "flex", alignItems: "center", background: c.sunken, borderRadius: 13, flexShrink: 0 }}>
-      <button onClick={() => { haptic(); onChange(value - 1); }} disabled={value <= min} aria-label={`Lower ${label}`} className="tap" style={b(value > min)}><Minus size={18} strokeWidth={2.6} /></button>
+      <button onClick={() => { haptic(); onChange(value - 1); }} disabled={value <= min} aria-label={`Lower ${label}`} className="tap" style={b(value > min)}><Minus size={18} strokeWidth={2.6} />{value > min ? <Tick /> : null}</button>
       <span className="num" style={{ minWidth: 24, textAlign: "center", fontSize: 17, fontWeight: 700 }}>{value}</span>
-      <button onClick={() => { haptic(); onChange(value + 1); }} disabled={value >= max} aria-label={`Raise ${label}`} className="tap" style={b(value < max)}><Plus size={18} strokeWidth={2.6} /></button>
+      <button onClick={() => { haptic(); onChange(value + 1); }} disabled={value >= max} aria-label={`Raise ${label}`} className="tap" style={b(value < max)}><Plus size={18} strokeWidth={2.6} />{value < max ? <Tick /> : null}</button>
     </div>
   );
 }
@@ -2473,7 +2757,6 @@ function Empty({ title, sub, action, tone = PROG }) {
 // PAGE FURNITURE — the header of each screen, and the color tile under it
 // ═══════════════════════════════════════════════════════════════════════════
 const BAR_H = 52;
-const barTop = `calc(env(safe-area-inset-top) + ${TOP_GAP}px)`;
 
 // The solid color tile: a day, or your progress. The same shape at every size.
 const Tile = ({ tone, children, style }) => <section style={{ display: "flow-root", margin: "0 16px", padding: 20, borderRadius: 30, overflow: "hidden", background: tone.color, color: tone.on, ...style }}>{children}</section>;
@@ -2502,15 +2785,15 @@ function usePast(y) {
   }, [y]);
   return past;
 }
-// Back button and actions for screens you push into. Its title fades in once the big
-// one on the page has scrolled away.
+// Back button and actions for screens you push into. It fills in as soon as the page starts
+// to slide under it, and its title fades in once the big one on the page has scrolled away.
 function TopBar({ title, onBack, back = "Back", right, at = 90 }) {
-  const past = usePast(at);
+  const past = usePast(4), named = usePast(at);
   return (
     <div style={{ position: "sticky", top: 0, zIndex: 60, paddingTop: barTop, background: past ? a(c.bg, 92) : "transparent", backdropFilter: past ? "blur(22px) saturate(1.6)" : "none", WebkitBackdropFilter: past ? "blur(22px) saturate(1.6)" : "none", boxShadow: past ? `0 1px 0 ${c.hair}` : "none" }}>
       <div style={{ height: BAR_H, display: "flex", alignItems: "center", gap: 8, padding: "0 16px 8px" }}>
         <RoundBtn label={back} onClick={onBack} lift><ChevronLeft size={24} strokeWidth={2.4} style={{ marginLeft: -2 }} /></RoundBtn>
-        <span className="clip" style={{ flex: 1, textAlign: "center", fontSize: 17, fontWeight: 650, letterSpacing: "-0.01em", opacity: past ? 1 : 0, transform: past ? "none" : "translateY(6px)", transition: "opacity 180ms ease, transform 180ms ease" }}>{title}</span>
+        <span className="clip" style={{ flex: 1, textAlign: "center", fontSize: 17, fontWeight: 650, letterSpacing: "-0.01em", opacity: named ? 1 : 0, transform: named ? "none" : "translateY(6px)", transition: "opacity 180ms ease, transform 180ms ease" }}>{title}</span>
         {right || <span style={{ width: 40 }} />}
       </div>
     </div>
@@ -2519,7 +2802,7 @@ function TopBar({ title, onBack, back = "Back", right, at = 90 }) {
 // Keeps the clock and battery readable once a tab has scrolled
 function StatusScrim() {
   const past = usePast(24);
-  return <div aria-hidden="true" style={{ position: "fixed", top: 0, left: 0, right: 0, height: "env(safe-area-inset-top)", zIndex: 80, background: a(c.bg, 78), backdropFilter: "blur(18px)", WebkitBackdropFilter: "blur(18px)", opacity: past ? 1 : 0, transition: "opacity 180ms ease", pointerEvents: "none" }} />;
+  return <div aria-hidden="true" style={{ position: "fixed", top: 0, left: 0, right: 0, height: "var(--in-top)", zIndex: 80, background: a(c.bg, 78), backdropFilter: "blur(18px)", WebkitBackdropFilter: "blur(18px)", opacity: past ? 1 : 0, transition: "opacity 180ms ease", pointerEvents: "none" }} />;
 }
 
 // The room inside an element, kept up to date
@@ -2539,6 +2822,11 @@ const emsWide = t => {
   try { PEN = PEN || document.createElement("canvas").getContext("2d"); PEN.font = `900 100px ${FONT_NUM}`; return PEN.measureText(t).width / 100; } catch { return emsOf(t) * 1.05; }
 };
 
+// How wide words are in the everyday face, in px
+const textWide = (t, size, weight) => {
+  try { PEN = PEN || document.createElement("canvas").getContext("2d"); PEN.font = `${weight} ${size}px ${FONT_UI}`; return PEN.measureText(t).width; } catch { return t.length * size * 0.56; }
+};
+
 // Text set as big as the space allows, up to max
 function FitText({ children, max, min = 28, style, className = "d", tag: Tag = "div" }) {
   const box = useRef(null), txt = useRef(null);
@@ -2546,7 +2834,7 @@ function FitText({ children, max, min = 28, style, className = "d", tag: Tag = "
   const now = useRef(max);
   const fit = () => {
     if (!box.current || !txt.current) return;
-    const w = txt.current.getBoundingClientRect().width, room = box.current.clientWidth;
+    const w = boxOf(txt.current).width, room = box.current.clientWidth;
     if (!w || !room) return;
     const n = Math.max(min, Math.min(max, Math.floor((now.current * room) / w)));
     if (Math.abs(n - now.current) > 1.5) { now.current = n; setSize(n); }
@@ -2581,9 +2869,9 @@ const DayDot = ({ day, size = 14 }) => <span aria-hidden="true" style={{ width: 
 
 // "130 × 5". The weight leads and the reps follow a size down (`plain` keeps them the
 // same). In a column, `col` gives the reps a fixed width so every × lines up, and
-// `wide` does the same for the weights, in ems.
-const SetText = ({ w, r, bw, col, wide, plain }) => (
-  <span style={{ whiteSpace: "nowrap" }}><span style={wide ? { display: "inline-block", minWidth: `${wide}em`, textAlign: "right" } : null}>{fmtSetShort(w === "" ? "0" : w, bw)}</span><span style={plain ? null : { fontSize: "0.76em", opacity: 0.75 }}> × <span style={col ? { display: "inline-block", minWidth: "2ch", textAlign: "left" } : null}>{r}</span></span></span>
+// `wide` does the same for the weights, in ems. `short` drops the BW from BW+10.
+const SetText = ({ w, r, bw, col, wide, plain, short }) => (
+  <span style={{ whiteSpace: "nowrap" }}><span style={wide ? { display: "inline-block", minWidth: `${wide}em`, textAlign: "right" } : null}>{short ? overReps({ weight: w }, bw) : fmtSetShort(w === "" ? "0" : w, bw)}</span><span style={plain ? null : { fontSize: "0.76em", opacity: 0.75 }}> × <span style={col ? { display: "inline-block", minWidth: "2ch", textAlign: "left" } : null}>{r}</span></span></span>
 );
 
 // Sets side by side, a column each: weight over reps, lined up down the page. Sets at
@@ -2595,12 +2883,24 @@ const overReps = (s, bw) => { const n = Number(s.weight) || 0; return bw ? (n > 
 // How wide a number is in the condensed face, in ems, so columns can be sized up front
 const emsOf = t => [...t].reduce((n, ch) => n + ({ ".": 0.3, "+": 0.46, B: 0.56, W: 0.74 }[ch] || 0.51), 0);
 function SetGrid({ rows, tail, lead = 100, onPick, first }) {
-  const most = Math.max(1, ...rows.map(r => r.sets.length)), tailW = tail ? 72 : 0;
-  const room = Math.min(480, window.innerWidth) - 64 - tailW - lead;
-  const ems = Math.max(1, ...rows.flatMap(r => r.sets.map(s => emsOf(overReps(s, r.bw)))));
-  const per = Math.max(1, Math.min(most, Math.floor(room / (Math.ceil(17 * ems) + 9)))), wraps = most > per;
-  const col = Math.min(Math.floor(room / per), Math.max(46, Math.ceil(22 * ems) + 11)), size = Math.min(22, Math.floor((col - 9) / ems));
-  const cols = `minmax(0, 1fr) ${per * col}px${tail ? ` ${tailW}px` : ""}`, across = { display: "grid", gridTemplateColumns: `repeat(${per}, ${col}px)`, textAlign: "right" };
+  const most = Math.max(1, ...rows.map(r => r.sets.length)), tailW = tail ? 72 : 0, full = Math.min(480, viewW()) - 64 - tailW;
+  // How wide each set's numbers run, in ems
+  const each = Array.from({ length: most }, (_, i) => Math.max(1.35, ...rows.map(r => (r.sets[i] ? emsOf(overReps(r.sets[i], r.bw)) : 0)))), ems = Math.max(...each), all = each.reduce((n, x) => n + x, 0);
+  // Names get one line whenever the phone is wide enough to leave the numbers a good size
+  const names = 4 + Math.max(...rows.map(r => textWide(r.title, 16, 600) - 0.24 * r.title.length));
+  let room = Math.floor(full - Math.max(lead, Math.min(names, full - 20 * all - 10 * most))), per = most;
+  if (17 * all + 8 * most > room) { // too long for one line, so it goes on two of about the same length
+    const beside = Math.floor((full - names) / (Math.ceil(20 * ems) + 10));
+    if (beside >= 4) room = Math.floor(full - names);
+    per = beside >= 4 ? Math.max(4, Math.ceil(most / Math.ceil(most / beside))) : Math.max(1, Math.min(most - 1, Math.floor(room / (Math.ceil(17 * ems) + 8))));
+  }
+  const wraps = most > per;
+  // Columns are all alike when there's room. When it's tight, each takes what its own numbers
+  // need and they share what's left, so long ones never run together.
+  const col = Math.min(Math.floor(room / per), Math.max(46, Math.ceil(22 * ems) + 14)), alike = wraps || col >= 22 * ems + 11;
+  const size = Math.min(22, Math.floor(alike ? (col - 8) / ems : (room - 11 * most) / all)), gap = Math.min(18, (room - size * all) / most);
+  const across = { display: "grid", gridTemplateColumns: alike ? `repeat(${per}, ${col}px)` : each.map(x => `${Math.floor(size * x + gap)}px`).join(" "), textAlign: "right" };
+  const cols = `minmax(0, 1fr) auto${tail ? ` ${tailW}px` : ""}`;
   const cell = (r, s, i, top) => {
     const on = !s.warmup && (Number(s.weight) || 0) === top;
     const best = r.pr && !s.warmup && String(s.weight) === String(r.pr.weight) && String(s.reps) === String(r.pr.reps);
@@ -2624,7 +2924,7 @@ function SetGrid({ rows, tail, lead = 100, onPick, first }) {
         const top = Math.max(...r.sets.filter(s => !s.warmup).map(s => Number(s.weight) || 0));
         const inner = (
           <>
-            <span style={{ minWidth: 0, paddingRight: 8 }}>
+            <span style={{ minWidth: 0, paddingRight: 2 }}>
               <span className="clip2" style={{ fontSize: 16, fontWeight: 600, letterSpacing: "-0.015em", lineHeight: 1.22 }}>{r.title}</span>
               {r.sub ? <span style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 14, marginTop: 2, color: r.up ? c.good : c.ink3, fontWeight: r.up ? 600 : 400 }}>{r.pr && r.trophy ? <Trophy size={14} strokeWidth={2.5} color={c.good} aria-label="record" style={{ flexShrink: 0 }} /> : null}<span className="clip">{r.sub}</span></span> : null}
             </span>
@@ -2646,11 +2946,11 @@ function SetGrid({ rows, tail, lead = 100, onPick, first }) {
 
 // Three columns used all over the app: what it is, a number to compare with, and the
 // number that matters. A trophy is a record.
-function NumberTable({ rows, heads, onPick, more, onMore }) {
-  const line = `1px solid ${c.hair}`, narrow = window.innerWidth < 400, pad = { padding: "0 16px" }, end = { justifySelf: "end", whiteSpace: "nowrap" };
+function NumberTable({ rows, heads, note, onPick, more, onMore, headH = 36, rowH = 52 }) {
+  const line = `1px solid ${c.hair}`, narrow = viewW() < 400, pad = { padding: "0 16px" }, end = { justifySelf: "end", whiteSpace: "nowrap" };
   return (
     <div className="nt num">
-      <div aria-hidden="true" style={{ ...pad, height: 36, fontSize: 13, color: c.ink3 }}><span /><span style={end}>{heads[0]}</span><span style={end}>{heads[1]}</span></div>
+      <div style={{ ...pad, height: headH, fontSize: 13, color: c.ink3 }}><span className="clip">{note}</span><span aria-hidden="true" style={end}>{heads[0]}</span><span aria-hidden="true" style={end}>{heads[1]}</span></div>
       {rows.map(r => {
         const inner = (
           <>
@@ -2662,10 +2962,10 @@ function NumberTable({ rows, heads, onPick, more, onMore }) {
             <span className="d" style={{ ...end, fontSize: narrow ? 22 : 25, color: r.color }}>{r.big}</span>
           </>
         );
-        const css = { ...pad, height: 52, borderTop: line };
+        const css = { ...pad, height: rowH, borderTop: line };
         return onPick ? <button key={r.key || r.name} onClick={() => onPick(r.key || r.name)} className="tap" style={css}>{inner}</button> : <div key={r.key || r.name} style={css}>{inner}</div>;
       })}
-      {more ? <button onClick={onMore} className="tap" style={{ ...pad, display: "flex", alignItems: "center", justifyContent: "space-between", height: 50, borderTop: line, fontSize: 16, fontWeight: 600 }}>{more}<ChevronRight size={18} strokeWidth={2.4} style={{ opacity: 0.8 }} /></button> : null}
+      {more ? <button onClick={onMore} className="tap" style={{ ...pad, display: "flex", alignItems: "center", justifyContent: "space-between", height: Math.min(rowH, 50), borderTop: line, fontSize: 16, fontWeight: 600 }}>{more}<ChevronRight size={18} strokeWidth={2.4} style={{ opacity: 0.8 }} /></button> : null}
     </div>
   );
 }
@@ -2800,7 +3100,7 @@ function SwipeBack({ onBack, underRef, children }) {
         drag = { x0: t.clientX - x, y0: t.clientY, lock: "x", lastX: t.clientX, lastT: performance.now(), v: 0 };
         return;
       }
-      if (t.clientX > EDGE || document.querySelector('[aria-modal="true"]')) return;
+      if (t.clientX > EDGE || TURN || document.querySelector('[aria-modal="true"]')) return; // on its side, that edge belongs to the phone
       drag = { x0: t.clientX, y0: t.clientY, lock: null, lastX: t.clientX, lastT: performance.now(), v: 0 };
     }
     function move(e) {
@@ -2931,26 +3231,27 @@ function SwipeRow({ onDelete, label, word, far, fold, children, style, ...rest }
 
     const down = e => {
       slid = false;
-      if (busy || !e.isPrimary || (e.pointerType === "mouse" ? e.button : e.clientX < 28) || e.target.closest("[data-del], [data-grip]")) return; // the left edge goes back a screen
-      from = { x: e.clientX, y: e.clientY, x0: x, lx: e.clientX, t: performance.now() };
+      if (busy || !e.isPrimary || (e.pointerType === "mouse" ? e.button : finger(e).x < 28) || e.target.closest("[data-del], [data-grip]")) return; // the left edge goes back a screen
+      const f = finger(e);
+      from = { x: f.x, y: f.y, x0: x, lx: f.x, t: performance.now() };
       lock = false; v = 0;
     };
     const move = e => {
       if (!from) return;
-      const dx = e.clientX - from.x, dy = e.clientY - from.y;
+      const f = finger(e), dx = f.x - from.x, dy = f.y - from.y;
       if (!lock) {
         if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
         if (Math.abs(dy) >= Math.abs(dx) || (dx > 0 && !open)) { from = null; return; } // scrolling, or nothing to uncover on that side
         lock = slid = rowSliding = true;
         el.dataset.sliding = "";
-        from.x = e.clientX; // start from here, so it doesn't jump
+        from.x = f.x; // start from here, so it doesn't jump
         try { el.setPointerCapture(e.pointerId); } catch {}
         if (closeSwiped && closeSwiped !== close) closeSwiped();
       }
       const now = performance.now();
-      v = v * 0.5 + ((e.clientX - from.lx) / Math.max(1, now - from.t)) * 0.5; // smoothed px/ms
-      from.lx = e.clientX; from.t = now;
-      const to = Math.min(0, from.x0 + e.clientX - from.x);
+      v = v * 0.5 + ((f.x - from.lx) / Math.max(1, now - from.t)) * 0.5; // smoothed px/ms
+      from.lx = f.x; from.t = now;
+      const to = Math.min(0, from.x0 + f.x - from.x);
       if (far) arm(to < -el.offsetWidth * 0.52);
       paint(!far && to < -SWIPE_W ? -SWIPE_W + (to + SWIPE_W) * 0.3 : to);
     };
@@ -2995,32 +3296,64 @@ function SwipeRow({ onDelete, label, word, far, fold, children, style, ...rest }
 // The tile is the workout you're in, or the one up next, with what to lift right
 // under it. Then how the week is going, what you've gained, and the other days.
 // ═══════════════════════════════════════════════════════════════════════════
-function DayHero({ day, kicker, meta, sub, note, button, onButton, buttonLabel }) {
+function DayHero({ day, kicker, meta, sub, prs, note, button, onButton, buttonLabel }) {
+  const h = viewH();
   return (
-    <Tile tone={day} style={{ padding: "18px 20px 20px" }}>
+    <Tile tone={day} style={{ padding: "16px 20px 18px" }}>
       <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 12 }}>
         <span style={{ fontSize: 16, fontWeight: 650 }}>{kicker}</span>
         {meta ? <span className="num" style={{ fontSize: 15, fontWeight: 550, opacity: 0.9 }}>{meta}</span> : null}
       </div>
-      <DayName day={day} tag="h2" size={window.innerHeight < 740 ? 104 : 128} style={{ marginTop: 2, marginBottom: 13 }} />
-      <div className="num" style={{ fontSize: 17, fontWeight: 600, letterSpacing: "-0.01em" }}>{sub}</div>
+      <DayName day={day} tag="h2" size={h < 740 ? 88 : 100} style={{ marginBottom: 8 }} />
+      <div className="num" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "3px 8px", fontSize: 16, fontWeight: 600, letterSpacing: "-0.018em" }}>
+        <span>{sub}</span>
+        {prs ? <span style={{ display: "flex", alignItems: "center", gap: 6 }}><Trophy size={16} strokeWidth={2.4} aria-hidden="true" />{prs}</span> : null}
+      </div>
       {note ? <div style={{ fontSize: 15, fontWeight: 500, marginTop: 3, lineHeight: 1.4, textWrap: "balance" }}>{note}</div> : null}
-      <Btn kind="onPanel" tone={day} onClick={onButton} label={buttonLabel} style={{ height: 56, marginTop: 16, fontSize: 18 }}>{button}</Btn>
+      <Btn kind="onPanel" tone={day} onClick={onButton} label={buttonLabel} style={{ height: 54, marginTop: 14, fontSize: 18 }}>{button}</Btn>
     </Tile>
   );
 }
 
-// "Last time" and "Today" for each lift; the sets and reps to aim for if it's new
+// Each lift's set to hit today, and what that asks of you over last time: more weight, or
+// more reps across its sets. A new lift shows its sets and reps.
+const askOf = r => {
+  const lb = r.rec && r.last ? Number(r.rec.weight) - Number(r.last.weight) : 0;
+  return !r.rec ? "New" : lb ? lbDiff(lb).text : r.rec.more > 0 ? repDiff(r.rec.more).text : "Same";
+};
 const planRow = r => ({
-  key: r.name, name: shortLiftName(r.name), pr: r.pr,
-  mid: r.last ? <SetText plain col w={r.last.weight} r={r.last.reps} bw={r.bw} /> : "New",
-  big: r.rec ? <SetText col w={r.rec.weight} r={r.rec.reps} bw={r.bw} /> : <span style={{ fontSize: 20 }}>{r.sets} × {r.reps}</span>,
+  key: r.name, name: shortLiftName(r.name), pr: r.pr, mid: askOf(r), up: !!r.rec && r.rec.increase,
+  big: r.rec ? <SetText col short w={r.rec.weight} r={r.rec.reps} bw={r.bw} /> : <span style={{ fontSize: 20 }}>{r.sets} × {r.reps}</span>,
 });
 // A finished lift: what changed since last time, then its best set
 const liftRow = (l, prs) => ({
   key: l.name, name: shortLiftName(l.name), pr: prs.some(p => p.name === l.name),
-  mid: l.diff ? l.diff.text : "First time", up: !!l.diff && l.diff.dir > 0, big: <SetText col w={l.best.weight} r={l.best.reps} bw={l.bw} />,
+  mid: l.diff ? l.diff.text : "First time", up: !!l.diff && l.diff.dir > 0, big: <SetText col short w={l.best.weight} r={l.best.reps} bw={l.bw} />,
 });
+
+// Today's first screen is the whole job: the workout, what to lift and the week, all in view
+// above the tab bar. This works out how many lifts there's room for, and how tall each line is.
+const TAB_H = 64, HEAD_H = 30;
+function useFirstScreen(lifts) {
+  const page = useRef(null), table = useRef(null), next = useRef(null), [fit, setFit] = useState({ show: Math.min(lifts, 4), h: 46 });
+  const read = () => {
+    const nav = document.querySelector('nav[aria-label="Main"]'), card = next.current && next.current.firstElementChild;
+    if (!table.current || !nav || !card) return;
+    const room = viewH() - TAB_H - parseFloat(getComputedStyle(nav).paddingBottom) - 12 - (boxOf(table.current).top - boxOf(page.current).top) - HEAD_H - 10 - card.offsetHeight;
+    const lines = Math.max(4, Math.min(lifts, Math.floor(room / 44))), show = lines < lifts ? lines - 1 : lifts, h = Math.max(44, Math.min(54, Math.floor(room / lines)));
+    if (show !== fit.show || h !== fit.h) setFit({ show, h });
+  };
+  const again = useRef(read);
+  again.current = read;
+  useLayoutEffect(read);
+  useEffect(() => { // the phone turned, or what's under the lifts came or went
+    const f = () => again.current(), seen = new ResizeObserver(f);
+    seen.observe(next.current);
+    window.addEventListener("resize", f);
+    return () => { seen.disconnect(); window.removeEventListener("resize", f); };
+  }, []);
+  return { page, table, next, ...fit };
+}
 
 // `active` is today's workout, `waiting` any older ones that were never finished
 function TodayScreen({ history, active, waiting, next, target, onTargetChange, onStart, onResume, onOpenWorkout, onDiscard, onDelete, onOpenSetup, onOpenExercise, onOpenSession, onOpenProgress, onBackup }) {
@@ -3028,28 +3361,24 @@ function TodayScreen({ history, active, waiting, next, target, onTargetChange, o
   const done = !active && last && !last.open && mondayOfDay(last.startedAt) === mondayOfDay(Date.now()) ? last : null;
   const day = (active && findDay(active.dayId)) || (done && findDay(done.dayId)) || findDay(next);
   const [preview, setPreview] = useState(null);
-  const [room] = useState(() => (window.innerHeight < 740 ? 3 : 4)); // lifts shown before "All 8 lifts"
   // Once its clock stops, today's workout is in the log too, so don't compare it with itself
   const plan = useMemo(() => (active ? dayPlan(history.filter(w => w.startedAt < active.startedAt), active.exercises, active.startedAt) : dayPlan(history, day.exercises)), [history, active, day.id]);
 
   const cb = active || done ? null : comebackInfo(history);
-  const sore = active || done ? null : readinessFor(history, day);
   const lastDay = history.find(w => w.dayId === day.id);
   const typical = typicalDuration(history, day.id);
   const f = done ? factsFor(history).get(done.id) : null;
 
   const near = plan.filter(r => r.pr).length;
-  const when = !lastDay ? "First one on the log."
+  const back = !lastDay ? null
     : cb && cb.sessionsBack === 0 ? `First one back in ${cb.weeks} weeks, so it's about 10% lighter.`
-    : cb && lastDay.startedAt <= cb.last ? "Still easing back, so it's about 10% lighter."
-    : sore ? `You worked ${sore.m.toLowerCase()} ${sore.d === 0 ? "earlier today" : "yesterday"}.`
-    : `Last done ${ago(lastDay.startedAt)}.`;
-  const reach = near ? ` ${plural(near, "record")} within reach.` : "";
+    : cb && lastDay.startedAt <= cb.last ? "Still easing back, so it's about 10% lighter." : null;
 
-  const from = active ? Math.max(0, Math.min(plan.findIndex(r => r.done < r.sets), plan.length - room)) : 0;
-  const table = props => <div className="card" style={{ margin: "10px 16px 0", overflow: "hidden" }}><NumberTable onPick={onOpenExercise} {...props} /></div>;
+  const lines = done ? f.lifts.length : plan.length, { page, table, next: below, show, h } = useFirstScreen(lines);
+  const from = active ? Math.max(0, Math.min(plan.findIndex(r => r.done < r.sets), plan.length - show)) : 0;
+  const lifts = props => <div ref={table} className="card" style={{ margin: "10px 16px 0", overflow: "hidden" }}><NumberTable headH={HEAD_H} rowH={h} onPick={onOpenExercise} more={show < lines ? `All ${lines} lifts` : null} {...props} /></div>;
   return (
-    <div>
+    <div ref={page}>
       <StatusScrim />
       <PageHead size={25} title={`${greet()}${SETTINGS.name ? `, ${SETTINGS.name}` : ""}`} sub={fmtLong(Date.now())}>
         <RoundBtn label="Setup" lift onClick={onOpenSetup}><Settings size={20} strokeWidth={2.1} /></RoundBtn>
@@ -3063,24 +3392,26 @@ function TodayScreen({ history, active, waiting, next, target, onTargetChange, o
       {active ? (
         <>
           <DayHero day={day} kicker={isLive(active) ? "In progress" : "Still open"} meta={<Clock w={active} />} sub={`${doneCount(active)} of ${setCount(active)} sets logged`} button="Resume workout" onButton={() => { haptic(); onResume(); }} />
-          {table({ heads: ["Target", "Logged"], rows: plan.slice(from, from + room).map(r => ({ key: r.name, name: shortLiftName(r.name), mid: r.rec ? <SetText plain col w={r.rec.weight} r={r.rec.reps} bw={r.bw} /> : `${r.sets} × ${r.reps}`, big: <span style={{ fontSize: 21 }}>{r.done} of {r.sets}</span> })) })}
+          {lifts({ heads: ["Target", "Logged"], onMore: () => { haptic(); onResume(); }, rows: plan.slice(from, from + show).map(r => ({ key: r.name, name: shortLiftName(r.name), mid: r.rec ? <SetText plain col short w={r.rec.weight} r={r.rec.reps} bw={r.bw} /> : `${r.sets} × ${r.reps}`, big: <span style={{ fontSize: 21 }}>{r.done} of {r.sets}</span> })) })}
         </>
       ) : done ? (
         <>
-          <DayHero day={day} kicker="Done today" meta={fmtDur(sessionMs(done))} sub={`${plural(workoutSets(done), "set")}, ${fmtNum(workoutVolume(done))} lb lifted`}
-            note={[f.prs.length ? plural(f.prs.length, "new record") : null, beatLine(f)].filter(Boolean).map(t => `${t}. `)} button="See the workout" onButton={() => onOpenSession(done)} />
-          {table({ heads: ["Vs last time", "Best set"], rows: f.lifts.slice(0, room).map(l => liftRow(l, f.prs)) })}
+          <DayHero day={day} kicker="Done today" meta={fmtDur(sessionMs(done))} sub={`${plural(workoutSets(done), "set")}, ${fmtNum(workoutVolume(done))} lb lifted`} prs={f.prs.length ? plural(f.prs.length, "record") : null}
+            note={beatLine(f) ? `${beatLine(f)}.` : null} button="See the workout" onButton={() => onOpenSession(done)} />
+          {lifts({ heads: ["Vs last time", "Best set"], onMore: () => onOpenSession(done), rows: f.lifts.slice(0, show).map(l => liftRow(l, f.prs)) })}
         </>
       ) : (
         <>
-          <DayHero day={day} kicker="Up next" meta={typical ? `About ${fmtAbout(typical)}` : null} sub={day.sub} note={when + reach} button={`Start ${day.label}`} buttonLabel={`Start ${day.label} workout`} onButton={() => { haptic(); onStart(day.id); }} />
-          {table({ heads: ["Last time", "Today"], rows: plan.slice(0, plan.length === room + 1 ? room + 1 : room).map(planRow), more: plan.length > room + 1 ? `All ${plan.length} lifts` : null, onMore: () => setPreview(day.id) })}
+          <DayHero day={day} kicker="Up next" meta={typical ? `About ${fmtAbout(typical)}` : null} sub={day.sub} prs={near ? `${plural(near, "record")} in reach` : null} note={back} button={`Start ${day.label}`} buttonLabel={`Start ${day.label} workout`} onButton={() => { haptic(); onStart(day.id); }} />
+          {lifts({ note: lastDay && !back ? `Last done ${ago(lastDay.startedAt)}` : null, heads: ["Vs last time", "Today"], onMore: () => setPreview(day.id), rows: plan.slice(0, show).map(planRow) })}
         </>
       )}
 
-      {!active ? <WeekRecapCard history={history} hide={!!done} /> : null}
-      {!history.length && !active ? <FirstRun day={day} /> : null}
-      <WeekCard history={history} target={target} onTargetChange={onTargetChange} onOpenSession={onOpenSession} active={active} />
+      <div ref={below}>
+        {!active ? <WeekRecapCard history={history} hide={!!done} /> : null}
+        {!history.length && !active ? <FirstRun day={day} /> : null}
+        <WeekCard history={history} target={target} onTargetChange={onTargetChange} onOpenSession={onOpenSession} active={active} />
+      </div>
       <Gains history={history} onOpenExercise={onOpenExercise} onOpenProgress={onOpenProgress} />
 
       <H2>{done ? "Next days" : "Other days"}</H2>
@@ -3139,14 +3470,14 @@ function Clock({ w }) {
 }
 
 // A week as seven tiles, each in the color of what you did. `fresh` pops in as you get to it.
-function WeekTiles({ history, mon, onOpen, fresh }) {
+function WeekTiles({ history, mon, onOpen, fresh, height = 50 }) {
   const [box, seen] = useSeen(), today = mondayOfDay(Date.now());
   return (
     <div ref={box} style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 6 }}>
       {Array.from({ length: 7 }, (_, i) => {
         const s = addDays(mon, i).getTime(), e = addDays(mon, i + 1).getTime(), on = w => w.startedAt >= s && w.startedAt < e;
         const w = history.find(x => x.id === fresh && on(x)) || history.find(on), d = w ? findDay(w.dayId) : null, now = s === today;
-        const box = { ...center, width: "100%", height: 50, borderRadius: 13, fontSize: 12, fontWeight: 700 }, fill = d ? { background: d.color, color: d.on } : null;
+        const box = { ...center, width: "100%", height, borderRadius: 13, fontSize: 12, fontWeight: 700 }, fill = d ? { background: d.color, color: d.on } : null;
         return (
           <div key={i}>
             <div style={{ borderRadius: 13, background: c.sunken, boxShadow: now && !d ? `inset 0 0 0 2px ${c.ink3}` : "none" }}>
@@ -3166,25 +3497,26 @@ function WeekCard({ history, target, onTargetChange, onOpenSession, active }) {
   const mon = mondayOf(Date.now());
   const n = sessionsBetween(history, mon, addDays(mon, 7));
   const streak = weekStreak(history, target), risk = streakAtRisk(history, target);
-  const line = n >= target
-    ? (streak > 1 ? `Target hit, ${streak} weeks in a row.` : "Target hit.")
-    : risk && !active ? `${plural(risk.need, "more workout")} this week keeps your ${risk.streak}-week run.`
-    : streak > 1 ? `${streak} weeks in a row on target.`
-    : `${plural(target - n, "more workout")} to hit your target.`;
+  const line = n >= target ? (streak > 1 ? `Target hit, ${streak} weeks running` : "Target hit")
+    : risk && !active ? `${risk.need} more keeps your ${risk.streak}-week run`
+    : streak > 1 ? `${streak} weeks in a row on target` : `${target - n} more to hit your target`;
   return (
     <>
-      <H2 aside={`${n} of ${target}`} onAside={() => setEdit(true)}>This week</H2>
-      <div className="card" style={{ margin: "0 16px", padding: "16px 14px 15px" }}>
-        <WeekTiles history={history} mon={mon} onOpen={onOpenSession} />
-        <div style={{ fontSize: 15, color: c.ink2, margin: "13px 4px 0" }}>{line}</div>
+      <div className="card" style={{ margin: "10px 16px 0", padding: "2px 14px 10px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, height: 40, padding: "0 2px" }}>
+          <h2 style={{ fontSize: 16, fontWeight: 650, letterSpacing: "-0.015em", whiteSpace: "nowrap" }}>This week</h2>
+          <span className="num clip" style={{ flex: 1, fontSize: 14, color: c.ink3 }}>{line}</span>
+          <button onClick={() => { haptic(); setEdit(true); }} aria-label={`${n} of ${target}, change your weekly target`} className="tap num" style={{ height: 40, padding: "0 4px", margin: "0 -4px", fontSize: 15, fontWeight: 650, color: c.good, whiteSpace: "nowrap" }}>{n} of {target}</button>
+        </div>
+        <WeekTiles history={history} mon={mon} onOpen={onOpenSession} height={44} />
       </div>
       {edit ? (
         <Sheet title="Weekly target" onClose={() => setEdit(false)}>
           <p style={{ margin: "0 6px", fontSize: 15, color: c.ink2 }}>How many workouts you're aiming for each week. Hitting it builds your streak.</p>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 26, margin: "26px 0 28px" }}>
-            <RoundBtn label="Lower weekly target" size={60} onClick={() => { haptic(); onTargetChange(target - 1); }} style={{ background: c.surface, opacity: target <= 1 ? 0.4 : 1 }}><Minus size={24} strokeWidth={2.4} /></RoundBtn>
+            <RoundBtn tick label="Lower weekly target" size={60} onClick={() => { haptic(); onTargetChange(target - 1); }} style={{ background: c.surface, opacity: target <= 1 ? 0.4 : 1 }}><Minus size={24} strokeWidth={2.4} /></RoundBtn>
             <span className="d" style={{ fontSize: 92, minWidth: 70, textAlign: "center" }}>{target}</span>
-            <RoundBtn label="Raise weekly target" size={60} onClick={() => { haptic(); onTargetChange(target + 1); }} style={{ background: c.surface, opacity: target >= 7 ? 0.4 : 1 }}><Plus size={24} strokeWidth={2.4} /></RoundBtn>
+            <RoundBtn tick label="Raise weekly target" size={60} onClick={() => { haptic(); onTargetChange(target + 1); }} style={{ background: c.surface, opacity: target >= 7 ? 0.4 : 1 }}><Plus size={24} strokeWidth={2.4} /></RoundBtn>
           </div>
           <Btn kind="solid" onClick={() => setEdit(false)}>Done</Btn>
         </Sheet>
@@ -3198,7 +3530,7 @@ function Gains({ history, onOpenExercise, onOpenProgress }) {
   const list = useMemo(() => gainsList(history).slice(0, 6), [history]);
   const idx = useMemo(() => strengthIndex(history, 0), [history]);
   if (!list.length && !(idx && !idx.short)) return null;
-  const card = { width: 212, flexShrink: 0, scrollSnapAlign: "start", borderRadius: 24, padding: "16px 16px 14px", textAlign: "left", display: "flex", flexDirection: "column" };
+  const w = tileW(), card = { width: w, flexShrink: 0, scrollSnapAlign: "start", borderRadius: 24, padding: "16px 16px 14px", textAlign: "left", display: "flex", flexDirection: "column" };
   return (
     <>
       <H2 aside="Progress" onAside={onOpenProgress}>What you've gained</H2>
@@ -3208,7 +3540,7 @@ function Gains({ history, onOpenExercise, onOpenProgress }) {
             <span style={{ fontSize: 15, fontWeight: 600 }}>Overall strength</span>
             <span className="d" style={{ fontSize: 48, marginTop: 10 }}>{fmtPct(idx.change)}</span>
             <span style={{ fontSize: 14, marginTop: 7, opacity: 0.88 }}>{plural(idx.lifts.length, "main lift")}, {idx.label}</span>
-            <span style={{ marginTop: "auto", paddingTop: 14 }}><Spark values={idx.points.map(p => p.v)} color={PROG.on} width={180} height={46} fill /></span>
+            <span style={{ marginTop: "auto", paddingTop: 14 }}><Spark values={idx.points.map(p => p.v)} color={PROG.on} width={w - 32} height={46} fill /></span>
           </button>
         ) : null}
         {list.map(g => {
@@ -3216,11 +3548,11 @@ function Gains({ history, onOpenExercise, onOpenProgress }) {
           const [d1, d2] = thenNowDates(g);
           return (
             <button key={g.name} onClick={() => onOpenExercise(g.name)} className="card tap" style={{ ...card }}>
-              <span className="clip" style={{ fontSize: 15, fontWeight: 600, maxWidth: 180 }}>{shortLiftName(g.name)}</span>
+              <span className="clip" style={{ fontSize: 15, fontWeight: 600, maxWidth: "100%" }}>{shortLiftName(g.name)}</span>
               <span className="d" style={{ fontSize: 48, marginTop: 10, color: c.good }}>{fmtPct(g.pct)}</span>
-              <span className="num" style={{ fontSize: 14, marginTop: 7, color: c.ink2, whiteSpace: "nowrap" }}>{fmtSetShort(g.then.w, g.bw)} × {g.then.r} to <b style={{ color: c.ink, fontWeight: 700 }}>{fmtSetShort(g.now.w, g.bw)} × {g.now.r}</b></span>
+              <span className="num" style={{ fontSize: 14, marginTop: 7, color: c.ink2 }}><SetText plain short w={g.then.w} r={g.then.r} bw={g.bw} /> to <b style={{ color: c.ink, fontWeight: 700 }}><SetText plain short w={g.now.w} r={g.now.r} bw={g.bw} /></b></span>
               <span style={{ fontSize: 13, color: c.ink3, marginTop: 1 }}>{d1.replace(/ \d{4}$/, "")} to {d2.replace(/ \d{4}$/, "")}</span>
-              <span style={{ marginTop: "auto", paddingTop: 14 }}><Spark values={smoothSeries(comparableSeries(g.name, exerciseTimeSeries(history, g.name)).map(s => s.e1rm || s.top), 2)} color={d ? d.color : c.ink3} width={180} height={46} fill /></span>
+              <span style={{ marginTop: "auto", paddingTop: 14 }}><Spark values={smoothSeries(comparableSeries(g.name, exerciseTimeSeries(history, g.name)).map(s => s.e1rm || s.top), 2)} color={d ? d.color : c.ink3} width={w - 32} height={46} fill /></span>
             </button>
           );
         })}
@@ -3228,6 +3560,9 @@ function Gains({ history, onOpenExercise, onOpenProgress }) {
     </>
   );
 }
+
+// Tiles in a row that slides: two fit across the phone, with the edge of a third
+const tileW = () => Math.max(178, Math.floor((Math.min(480, viewW()) - 60) / 2));
 
 function DayTile({ day, history, next, onClick }) {
   const last = history.find(w => w.dayId === day.id), ex = day.exercises[0];
@@ -3251,7 +3586,7 @@ function DaySheet({ day, history, onStart, onOpenExercise, onClose }) {
   const last = history.find(w => w.dayId === day.id), typical = typicalDuration(history, day.id), prs = plan.filter(r => r.pr).length;
   return (
     <Sheet title={`${day.label} day`} sub={`${last ? `Last done ${ago(last.startedAt)}.` : `${day.sub}.`} ${plural(plan.reduce((n, r) => n + r.sets, 0), "set")}${typical ? `, about ${fmtAbout(typical)}` : ""}.`} onClose={onClose}>
-      <div className="card" style={{ overflow: "hidden" }}><NumberTable heads={["Last time", "Today"]} rows={plan.map(planRow)} onPick={n => { onClose(); onOpenExercise(n); }} /></div>
+      <div className="card" style={{ overflow: "hidden" }}><NumberTable heads={["Vs last time", "Today"]} rows={plan.map(planRow)} onPick={n => { onClose(); onOpenExercise(n); }} /></div>
       {prs ? <Foot style={{ display: "flex", alignItems: "center", gap: 6, margin: "10px 6px 0" }}><Trophy size={14} strokeWidth={2.4} color={c.good} /> Hit it and it's a new record.</Foot> : null}
       <Btn kind="solid" tone={day} onClick={() => { onClose(); onStart(day.id); }} style={{ marginTop: 14, height: 58 }}>Start {day.label}</Btn>
     </Sheet>
@@ -3272,7 +3607,7 @@ function WeekRecapCard({ history, hide }) {
     r.beatPct !== null ? [`${Math.round(r.beatPct)}%`, "beat last time"] : [fmtNum(r.volume), "lb lifted"],
   ];
   return (
-    <div style={{ position: "relative", margin: "14px 16px 0", padding: "16px 18px 18px", borderRadius: 24, background: PROG.color, color: PROG.on }}>
+    <div style={{ position: "relative", margin: "10px 16px 0", padding: "14px 18px 17px", borderRadius: 24, background: PROG.color, color: PROG.on }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <span style={{ fontSize: 17, fontWeight: 650 }}>Last week</span>
         <RoundBtn label="Dismiss" tone={PROG} size={32} onClick={close}><X size={16} strokeWidth={2.6} /></RoundBtn>
@@ -3341,12 +3676,12 @@ function TabBar({ tab, onSwitch, active, rest, onResume }) {
     requestAnimationFrame(() => setTimeout(() => { if (taps.current === n) onSwitch(TABS[i][0]); }, 0));
   };
   // Hold it and slide along the bar, and the pill comes with you
-  const spot = e => Math.max(0, Math.min((TABS.length - 1) * TAB_W, e.clientX - bar.current.getBoundingClientRect().left - 5 - TAB_W / 2));
+  const spot = e => Math.max(0, Math.min((TABS.length - 1) * TAB_W, finger(e).x - boxOf(bar.current).left - 5 - TAB_W / 2));
   const drag = {
-    onPointerDown: e => { grab.current = { x: e.clientX, id: e.pointerId, moved: false }; },
+    onPointerDown: e => { grab.current = { x: finger(e).x, id: e.pointerId, moved: false }; },
     onPointerMove: e => {
       const g = grab.current;
-      if (!g || (!g.moved && Math.abs(e.clientX - g.x) < 9)) return;
+      if (!g || (!g.moved && Math.abs(finger(e).x - g.x) < 9)) return;
       if (!g.moved) { g.moved = true; try { bar.current.setPointerCapture(g.id); } catch {} pill.current.getAnimations && pill.current.getAnimations().forEach(k => k.cancel()); }
       x.current = spot(e);
       pill.current.style.transform = `translateX(${x.current}px)`;
@@ -3356,7 +3691,7 @@ function TabBar({ tab, onSwitch, active, rest, onResume }) {
     onPointerCancel: () => { const g = grab.current; grab.current = null; if (g && g.moved) { setOn(at); glide(at); } },
   };
   return (
-    <nav aria-label="Main" style={{ position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 200, padding: "0 16px max(12px, calc(env(safe-area-inset-bottom) - 6px))", pointerEvents: "none" }}>
+    <nav aria-label="Main" style={{ position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 200, padding: "28px 16px max(12px, calc(var(--in-bottom) - 6px))", background: `linear-gradient(to top, ${c.bg} 54%, ${a(c.bg, 82)} 72%, ${a(c.bg, 40)} 87%, ${a(c.bg, 0)})`, pointerEvents: "none" }}>
       <div style={{ maxWidth: 448, margin: "0 auto", display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
         {active && tab !== "home" ? <ResumeBar active={active} rest={rest} onResume={onResume} /> : null}
         <div ref={bar} {...drag} style={{ position: "relative", pointerEvents: "auto", display: "flex", padding: 5, borderRadius: 99, background: "var(--bar)", backdropFilter: "blur(24px) saturate(1.8)", WebkitBackdropFilter: "blur(24px) saturate(1.8)", boxShadow: "var(--float)", touchAction: "pan-y" }}>
@@ -3365,6 +3700,7 @@ function TabBar({ tab, onSwitch, active, rest, onResume }) {
             <button key={id} onClick={() => { if (!bar.current.dataset.slid) go(i); }} aria-current={tab === id ? "page" : undefined} className="tap" style={{ ...center, position: "relative", flexDirection: "column", gap: 3, width: TAB_W, height: 54, borderRadius: 99, color: on === i ? c.ink : c.ink3, transition: "color 220ms ease, transform 180ms cubic-bezier(0.2, 0.8, 0.3, 1)" }}>
               <Icon size={22} strokeWidth={2.15} />
               <span style={{ fontSize: 12, fontWeight: 650 }}>{label}</span>
+              {i === at ? null : <Tick />}
             </button>
           ))}
         </div>
@@ -3407,7 +3743,7 @@ function useGlide(box, place) {
     running.current = [];
     place();
     if (calmMotion()) return;
-    const moved = new Map(), now = all().map(el => [el, el.getBoundingClientRect()]); // measured before anything starts moving
+    const moved = new Map(), now = all().map(el => [el, boxOf(el)]); // measured before anything starts moving
     for (const [el, to] of now) {
       const from = at.get(el.dataset.glide), num = "num" in el.dataset;
       if (!from || !el.animate) continue;
@@ -3423,13 +3759,13 @@ function useGlide(box, place) {
       running.current.push(el.animate([start, end], { duration: 380, easing: EASE }));
     }
   });
-  return () => { was.current = new Map(all().map(el => { const r = el.getBoundingClientRect(); return [el.dataset.glide, { x: r.left, y: r.top, h: r.height, text: el.textContent, color: tint(el) }]; })); };
+  return () => { was.current = new Map(all().map(el => { const r = boxOf(el); return [el.dataset.glide, { x: r.left, y: r.top, h: r.height, text: el.textContent, color: tint(el) }]; })); };
 }
 
 // A name for each set, and each lift, that stays the same while others come and go around it
 const nth = keys => { const n = {}; return keys.map(k => { n[k] = (n[k] || 0) + 1; return n[k] > 1 ? `${k}.${n[k]}` : String(k); }); };
 const idsOf = sets => nth(sets.map(placeOf));
-const SET_H = 44; // a set's line
+const setH = () => (tall() ? 47 : 44); // a set's line
 
 // `history` is what came before this workout. `past` means you're adding to one that's
 // already finished, or one you forgot: no clock, and it saves as you go. `first` is the
@@ -3437,11 +3773,11 @@ const SET_H = 44; // a set's line
 // given. `onEmpty` is for when you delete the last thing you logged in a finished one.
 function WorkoutScreen({
   workout, history, past, first, bodyweight, onBodyweightChange, notes, onNoteChange,
-  rest, onStartRest, onAdjustRest, onClearRest, onUpdate, onUndo, onEmpty, onFinish, onDiscard, onBack,
+  rest, onStartRest, onAdjustRest, onClearRest, onUpdate, onUndo, onEmpty, onFinish, onDiscard, onBack, onLift,
 }) {
   const day = findDay(workout.dayId) || DAYS[0];
   const list = workout.exercises, at = workout.startedAt, live = !past && isLive(workout);
-  const [cur, setCur] = useState(() => Math.max(0, list.findIndex(ex => (first ? ex.name === first : !isExerciseDone(ex)))));
+  const [cur, setCur] = useState(() => { const i = first ? list.findIndex(ex => ex.name === first) : -1; return i >= 0 ? i : Math.max(0, list.findIndex(ex => !isExerciseDone(ex))); });
   const [sel, setSel] = useState(null);       // a set picked by hand, else the first open one
   const [pad, setPad] = useState(null);       // "weight" | "reps" while the number pad is up
   const [sheet, setSheet] = useState(null);   // lift | weights | trend | swap | add | note | rest | left
@@ -3474,6 +3810,8 @@ function WorkoutScreen({
     return () => clearTimeout(t);
   }, [ask]);
 
+  useEffect(() => { if (onLift) onLift(ex ? ex.name : null); }, [ex && ex.name]);
+
   // Whatever the last undo was for, it's out of the way once something else opens
   useEffect(() => { if (pad || sheet) onUndo(null); }, [pad, sheet]);
 
@@ -3495,9 +3833,9 @@ function WorkoutScreen({
   placeNow.current = place;
   const hold = () => { movedAt.current = performance.now(); glide(); };
   useLayoutEffect(() => {
-    const most = Math.max(1, ...list.map(e => e.sets.length)), card = 299 + SET_H * (most - 1); // the tallest lift, opened
+    const most = Math.max(1, ...list.map(e => e.sets.length)), card = 299 + setH() * (most - 1); // the tallest lift, opened
     const f = () => {
-      if (page.current) setRowH(Math.max(46, Math.min(56, Math.floor((page.current.clientHeight - card) / Math.max(1, list.length - 1)))));
+      if (page.current) setRowH(Math.max(46, Math.min(tall() ? 60 : 56, Math.floor((page.current.clientHeight - homeBar() - card) / Math.max(1, list.length - 1)))));
       placeNow.current();
     };
     f();
@@ -3507,7 +3845,7 @@ function WorkoutScreen({
   useLayoutEffect(() => { placeNow.current(); }, [rowH]);
   // A second tap while things are still moving would land on whatever took their place, so
   // it's ignored
-  const tooSoon = e => { if (performance.now() - movedAt.current < 280) { e.preventDefault(); e.stopPropagation(); } };
+  const tooSoon = e => { if (e.target.type !== "checkbox" && performance.now() - movedAt.current < 280) { e.preventDefault(); e.stopPropagation(); } };
 
   const go = i => {
     if (i === ei || i < 0 || i >= list.length) return;
@@ -3525,6 +3863,10 @@ function WorkoutScreen({
   const lastSets = useMemo(() => (ex ? findLastSessionSets(history, ex.name) : null), [history, ex && ex.name]);
   const targets = useMemo(() => (ex ? nextTargets(history, ex.name, ex.targetReps, bw, at) : null), [history, ex && ex.name, ex && ex.targetReps, bw, rev]);
   const stats = useMemo(() => (ex ? priorStats(history, ex.name) : null), [history, ex && ex.name]);
+  // A lift that hasn't moved in a while can come down 10% before you start it
+  const stuck = useMemo(() => (ex && !past ? stuckOn(history, ex.name) : null), [history, ex && ex.name, rev]);
+  const eased = !!targets && targets.ease && !past, offer = !!ex && !ex.sets.some(s => s.done) && (eased || (stuck && tenthOff(stuck.weight, ex.name, bw) < stuck.weight));
+  const ease = on => { haptic(); hold(); setEased(history, ex.name, on); redraw(x => x + 1); };
   const barbell = !!ex && !bw && isBarbell(ex.name);
   const perSide = barbell && getPerSide(ex.name), barLb = ex ? getBar(ex.name) : 45;
   const ids = ex ? idsOf(ex.sets) : [], open = ex ? firstOpenSet(ex) : -1;
@@ -3638,21 +3980,22 @@ function WorkoutScreen({
   const note = ex ? notes[ex.name] || "" : "";
   const lastOf = i => (lastSets && !ex.sets[i].warmup ? lastSets[placeOf(ex.sets[i], i)] : null);
   const work = l => (l || []).filter(s => !s.warmup), [beat, against] = !ex || set ? [0, 0] : beatOf(work(ex.sets), work(lastSets));
-  // One quiet line under the name: the plan, or how it went
+  // One quiet line under the name: the plan, or how it went and what it's earned
+  const after = ex && !set ? jumpAfter(ex) : null, up = after ? inLb(after.to, bw) : "";
   const about = !ex ? "" : !set ? (past ? "Tap to change, swipe left to delete"
-    : beat ? `${beat} of ${plural(against, "set")} beat last time` : targets && targets.comeback ? "First time back, done" : against ? "Next time, one more rep" : "Next time you'll have numbers to beat")
-    : `${plural(work(ex.sets).length, "set")} of ${ex.targetReps}${!lastSets ? ", first time" : targets && targets.comeback ? ", easing back in" : targets && targets.increase ? ", time to go up" : ""}`;
+    : after && !after.toGo ? `Every set hit ${after.max}. ${cap(up)} next time` : targets && targets.comeback ? "First time back, done"
+    : after ? `${beat ? `${beat} of ${plural(against, "set")} up, ` : ""}${plural(after.toGo, "rep")} from ${up}` : beat ? `${beat} of ${plural(against, "set")} beat last time` : "Done")
+    : `${plural(work(ex.sets).length, "set")} of ${ex.targetReps}${!lastSets ? ", first time" : targets && targets.comeback ? ", easing back in" : eased ? ", 10% lighter" : targets && targets.increase ? ", time to go up" : ""}`;
   // What each lift has in store today, for the list
   const keys = nth(list.map(e => e.name)), plans = list.map(e => `${e.name} ${e.targetReps}`).join("|");
   const aims = useMemo(() => list.map(e => recommendNextSet(history, e.name, e.targetReps, exIsBW(e), at)), [history, plans, rev]);
 
   // The open set's numbers keep one size for the whole lift, set by the widest they get
-  const flat = i => { const w = shown(i).weight; return w === "" && !bw ? "0" : fmtSetShort(w, bw); };
-  const face = i => { const w = shown(i).weight; return bw ? (Number(w) > 0 ? `+${w}` : "BW") : w; };
+  const face = i => { const w = shown(i).weight; return bw ? overReps({ weight: w }, bw) : w; };
   const digits = ex ? Math.max(bw ? 1 : 2, ...ids.map((_, i) => (String(face(i)).match(/\d+/) || [""])[0].length)) : 2;
-  const arrow = window.innerWidth < 400 ? 38 : 46, roomW = (Math.min(480, window.innerWidth) - 60) * 0.541 - 2 * arrow - 16;
-  const size = Math.min(38, Math.floor(roomW / ((bw ? 0.46 : 0) + 0.51 * digits + 0.81)));
-  const wide = ex ? Math.max(...ids.map((_, i) => emsOf(flat(i)))) : 0;
+  const arrow = viewW() < 400 ? 38 : 46, roomW = (Math.min(480, viewW()) - 60) * 0.541 - 2 * arrow - 16;
+  const size = Math.min(tall() ? 44 : 38, Math.floor(roomW / ((bw ? 0.46 : 0) + 0.51 * digits + 0.81)));
+  const wide = ex ? Math.max(...ids.map((_, i) => emsOf(face(i) || "0"))) : 0;
 
   // The number pad comes up like a keyboard, and slides away with its last keys on it
   const padUp = useLinger(set ? pad : null, 260), side = perSide && pad === "weight";
@@ -3660,15 +4003,15 @@ function WorkoutScreen({
     padWas.current = (
       <SetPad key={`${ei} ${ids[si]} ${pad}`} {...{ v, side }} last={lastSets ? lastSets[placeOf(set, si)] : null} bar={barLb} kind={pad === "reps" ? "reps" : bw ? "bw" : side ? "side" : "weight"} tone={day} step={getStep(ex.name)}
         onChange={patch} next={pad === "weight" ? "Next" : set.done ? "Done" : "Log"} ready={pad === "weight" || ready}
-        onNext={() => (pad === "weight" ? setPad("reps") : set.done ? (glide(), setSel(null), setPad(null)) : log())} onClose={() => showPad(null)} />
+        onNext={felt(() => (pad === "weight" ? setPad("reps") : set.done ? (glide(), setSel(null), setPad(null)) : log()), wakeSound)} onClose={() => showPad(null)} />
     );
   }
   const caption = !set ? null : [set.warmup ? "Warm-up" : null,
     v.weight === "" && !bw ? "Tap a number to type it" : perSide ? (side ? `${v.weight} lb total` : `${totalToSide(v.weight, barLb)} lb a side`)
     : barbell && !bw ? platesText(v.weight, barLb) : null].filter(Boolean).map((x, i) => (i ? x[0].toLowerCase() + x.slice(1) : x)).join(", ");
   const unit = !set ? null : side ? "lb a side" : !bw ? "lb" : Number(v.weight) > 0 ? "lb added" : "bodyweight";
-  const pill = { display: "flex", alignItems: "center", gap: 6, height: 36, padding: "0 14px", borderRadius: 99, fontSize: 15, fontWeight: 600 };
-  const act = { height: 52, borderRadius: 17 }, small = { ...act, width: 56, flexShrink: 0, padding: 0 };
+  const pill = { position: "relative", display: "flex", alignItems: "center", gap: 6, height: 36, padding: "0 14px", borderRadius: 99, fontSize: 15, fontWeight: 600 };
+  const act = { height: tall() ? 58 : 52, borderRadius: 17 }, small = { ...act, width: 56, flexShrink: 0, padding: 0 };
 
   return (
     <div className="screen" onClickCapture={tooSoon} style={{ position: "relative", display: "flex", flexDirection: "column", overflow: "hidden", background: c.bg }}>
@@ -3684,7 +4027,7 @@ function WorkoutScreen({
         {past || logged ? <button onClick={onFinish} aria-label={past ? "Done" : "Finish workout"} className="tap" style={{ height: 40, padding: "0 18px", borderRadius: 99, flexShrink: 0, fontSize: 15, fontWeight: 650, background: allDone || past ? day.color : a(day.color, 13), color: allDone || past ? day.on : day.ink }}>{past ? "Done" : "Finish"}</button> : null}
       </header>
 
-      <div ref={page} onClick={e => pad && !e.target.closest("[data-live]") && showPad(null)} onScroll={e => setScrolled(e.currentTarget.scrollTop > 4)} className="num roll" style={{ position: "relative", flex: 1, minHeight: 0 }}><div className="fill" style={{ paddingBottom: `calc(env(safe-area-inset-bottom) + ${pad ? 330 : 14}px)` }}>
+      <div ref={page} onClick={e => pad && !e.target.closest("[data-live]") && showPad(null)} onScroll={e => setScrolled(e.currentTarget.scrollTop > 4)} className="num roll" style={{ position: "relative", flex: 1, minHeight: 0 }}><div className="fill" style={{ paddingBottom: `calc(var(--in-bottom) + ${pad ? 346 : 14}px)` }}>
         {list.map((e, i) => i !== ei ? (
           <SwipeRow key={keys[i]} far label={`Remove ${shortLiftName(e.name)}`} onDelete={() => removeLift(i)} data-glide={`lift ${keys[i]}`} style={{ height: rowH, background: c.bg }}>
             <LiftRow ex={e} aim={aims[i]} day={day} line={i > 0 && i - 1 !== ei} onClick={() => go(i)} />
@@ -3698,7 +4041,7 @@ function WorkoutScreen({
                 <RoundBtn label={`${ex.name} options`} size={38} onClick={() => { haptic(); setSheet("lift"); }} style={{ background: "none", color: c.ink3 }}><MoreHorizontal size={22} strokeWidth={2.4} /></RoundBtn>
               </div>
               <div style={{ display: "flex", justifyContent: "space-between", gap: 12, padding: "0 10px 7px", fontSize: 14, color: c.ink3 }}>
-                <span style={!set && !past && beat ? { color: c.good, fontWeight: 600 } : null}>{about}</span>{lastSets ? <span style={{ whiteSpace: "nowrap" }}>Last time</span> : null}
+                <span style={!set && !past && (beat || (after && !after.toGo)) ? { color: c.good, fontWeight: 600 } : null}>{about}</span>{lastSets ? <span style={{ whiteSpace: "nowrap" }}>Last time</span> : null}
               </div>
               {ex.swappedFrom || note ? (
                 <div style={{ padding: "0 10px 7px", marginTop: -3, fontSize: 15 }}>
@@ -3706,20 +4049,26 @@ function WorkoutScreen({
                   {note ? <button onClick={() => setSheet("note")} aria-label={`Setup note: ${note}`} className="tap clip" style={{ display: "block", maxWidth: "100%", fontWeight: 600, padding: "2px 0" }}>{note}</button> : null}
                 </div>
               ) : null}
+              {offer ? (
+                <div className="fade" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, minHeight: 46, margin: "0 0 8px", padding: "6px 6px 6px 12px", borderRadius: 17, background: a(c.caution, 11), fontSize: 15, lineHeight: 1.3 }}>
+                  <span>{eased ? "Lighter today, then build back up" : `Stuck at ${inLb(stuck.weight, bw)} for ${stuck.n} sessions`}</span>
+                  <button onClick={() => ease(!eased)} className="tap" style={{ ...pill, height: 34, padding: "0 13px", flexShrink: 0, background: c.surface, whiteSpace: "nowrap" }}>{eased ? "Undo" : "Take 10% off"}<Tick /></button>
+                </div>
+              ) : null}
               {bw && !bodyweight ? <div style={{ padding: "0 4px 10px" }}><BodyweightAsk onSave={onBodyweightChange} tone={day} /></div> : null}
               {ex.sets.map((s, j) => {
                 const on = j === si, id = `${keys[ei]} ${ids[j]}`, x = shown(j), name = setName(j), last = lastOf(j), asked = ask === ids[j];
                 const label = `${name}, ${x.reps ? `${fmtLoadText(x.weight, bw)} for ${x.reps}` : "no numbers yet"}${s.done ? ", logged" : ""}`;
                 return (
-                  <SwipeRow key={ids[j]} far label={`Delete ${name.toLowerCase()}`} onDelete={() => deleteSet(j)} data-glide={`set ${id}`} {...(on ? { "data-live": "", role: "group", "aria-label": label } : null)} style={{ height: on ? undefined : SET_H }}>
+                  <SwipeRow key={ids[j]} far label={`Delete ${name.toLowerCase()}`} onDelete={() => deleteSet(j)} data-glide={`set ${id}`} {...(on ? { "data-live": "", role: "group", "aria-label": label } : null)} style={{ height: on ? undefined : setH() }}>
                     {on ? (
                       <OpenSet {...{ id, name, size, arrow, day, pad, last, bw, unit, stepWeight, stepReps }} aim={s.warmup ? null : ex.targetReps} weight={side ? totalToSide(x.weight, barLb) : face(j)} reps={x.reps} caption={pad && rest && !side ? <RestWords rest={rest} /> : caption} onPad={showPad}>
-                        {picked ? <Btn kind="card" label={`Delete ${name.toLowerCase()}`} onClick={() => deleteSet(j)} style={{ ...small, color: c.danger }}><Trash2 size={20} strokeWidth={2.1} /></Btn> : null}
-                        {s.done ? <Btn kind="card" label={`Undo ${name.toLowerCase()}`} onClick={() => { haptic(); hold(); onUpdate(mapSet(j, q => ({ ...q, done: false })), true); setSel(null); }} style={{ ...small, width: 84 }}>Undo</Btn> : null}
-                        <Btn kind="solid" tone={day} onClick={s.done ? () => { haptic(); hold(); setSel(null); } : log} style={act}>{s.done ? "Done" : `Log ${name.toLowerCase()}`}</Btn>
+                        {picked ? <Btn kind="card" label={`Delete ${name.toLowerCase()}`} onClick={felt(() => deleteSet(j))} style={{ ...small, color: c.danger }}><Trash2 size={20} strokeWidth={2.1} /></Btn> : null}
+                        {s.done ? <Btn kind="card" label={`Undo ${name.toLowerCase()}`} onClick={felt(() => { haptic(); hold(); onUpdate(mapSet(j, q => ({ ...q, done: false })), true); setSel(null); })} style={{ ...small, width: 84 }}>Undo</Btn> : null}
+                        <Btn kind="solid" tone={day} onClick={felt(s.done ? () => { haptic(); hold(); setSel(null); } : log, wakeSound)} style={act}>{s.done ? "Done" : `Log ${name.toLowerCase()}`}</Btn>
                       </OpenSet>
                     ) : (
-                      <SetRow {...{ s, id, day, wide, label, last, bw }} n={name.replace(/\D/g, "")} weight={flat(j)} reps={x.reps} aim={ex.targetReps} fresh={asked}
+                      <SetRow {...{ s, id, day, wide, label, last, bw }} n={name.replace(/\D/g, "")} weight={face(j) || "0"} reps={x.reps} aim={ex.targetReps} fresh={asked}
                         pr={s.done ? prKind(stats, s, bw, bodyweight) : null} diff={s.done && !s.warmup ? setDiff(s, last) : null}
                         onAsk={asked && SETTINGS.askRir !== false ? () => { haptic(); setSheet("left"); } : null}
                         onOpen={() => { haptic(); hold(); setPad(null); setSel(j === open ? null : ids[j]); }} />
@@ -3727,10 +4076,10 @@ function WorkoutScreen({
                   </SwipeRow>
                 );
               })}
-              {!set ? <div data-live="" data-glide={`done ${keys[ei]}`} className="rise" style={{ padding: "6px 2px 0" }}><Btn kind="solid" tone={day} onClick={() => (last ? onFinish() : go(nextLift))} style={act}><span className="clip">{!last ? `Next: ${shortLiftName(list[nextLift].name)}` : past ? "Done" : "Finish workout"}</span></Btn></div> : null}
+              {!set ? <div data-live="" data-glide={`done ${keys[ei]}`} className="rise" style={{ padding: "6px 2px 0" }}><Btn kind="solid" tone={day} onClick={felt(() => (last ? onFinish() : go(nextLift)))} style={act}><span className="clip">{!last ? `Next: ${shortLiftName(list[nextLift].name)}` : past ? "Done" : "Finish workout"}</span></Btn></div> : null}
               <div data-glide={`foot ${keys[ei]}`} style={{ display: "flex", justifyContent: "space-between", padding: `${set ? 3 : 8}px 6px 6px` }}>
-                <button onClick={addSet} className="tap" style={{ ...pill, paddingLeft: 11, background: KEY, color: c.ink }}><Plus size={17} strokeWidth={2.6} aria-hidden="true" />Add a set</button>
-                {!live && plan ? <button onClick={logAll} aria-label={`Log ${open > 0 ? "the other" : "all"} ${plan.length} as planned`} className="tap" style={{ ...pill, background: a(day.color, 12), color: day.ink }}>Log {open > 0 ? "the other" : "all"} {plan.length} as planned</button> : null}
+                <button onClick={addSet} className="tap" style={{ ...pill, paddingLeft: 11, background: KEY, color: c.ink }}><Plus size={17} strokeWidth={2.6} aria-hidden="true" />Add a set<Tick /></button>
+                {!live && plan ? <button onClick={logAll} aria-label={`Log ${open > 0 ? "the other" : "all"} ${plan.length} as planned`} className="tap" style={{ ...pill, background: a(day.color, 12), color: day.ink }}>Log {open > 0 ? "the other" : "all"} {plan.length} as planned<Tick /></button> : null}
               </div>
             </div>
           </section>
@@ -3744,7 +4093,7 @@ function WorkoutScreen({
       </div></div>
 
       {padUp ? (
-        <Pulled box={padBox} onAway={() => showPad(null)} className="sheet-up" aria-hidden={!pad} style={{ touchAction: "none", position: "absolute", zIndex: 2, left: 0, right: 0, bottom: 0, padding: "14px 16px calc(env(safe-area-inset-bottom) + 12px)", background: c.surface, borderRadius: "28px 28px 0 0", boxShadow: `0 -8px 30px -12px rgba(21,24,28,0.2), 0 200px 0 ${c.surface}`, transform: pad ? "none" : "translateY(103%)", transition: `transform 260ms ${EASE}`, pointerEvents: pad ? "auto" : "none" }}>{padWas.current}</Pulled>
+        <Pulled box={padBox} onAway={() => showPad(null)} className="sheet-up" aria-hidden={!pad} style={{ touchAction: "none", position: "absolute", zIndex: 2, left: 0, right: 0, bottom: 0, padding: "14px 16px calc(var(--in-bottom) + 12px)", background: c.surface, borderRadius: "28px 28px 0 0", boxShadow: `0 -8px 30px -12px rgba(21,24,28,0.2), 0 200px 0 ${c.surface}`, transform: pad ? "none" : "translateY(103%)", transition: `transform 260ms ${EASE}`, pointerEvents: pad ? "auto" : "none" }}>{padWas.current}</Pulled>
       ) : null}
 
       {sheet === "lift" && ex ? (
@@ -3766,19 +4115,21 @@ function WorkoutScreen({
           { label: "Done", variant: "cancel", fn: () => setSheet(null) },
         ]} />
       ) : sheet === "rest" && rest ? (
-        <RestSheet rest={rest} day={day} onAdjust={onAdjustRest} onClear={onClearRest} onClose={() => setSheet(null)} />
+        <RestSheet {...{ rest, day }} onAdjust={onAdjustRest} onClear={onClearRest} onClose={() => setSheet(null)}
+          next={set ? { title: `Next, ${setName(si).toLowerCase()}`, sub: v.weight === "" && !bw ? shortLiftName(ex.name) : barbell ? platesText(v.weight, barLb) : shortLiftName(ex.name), w: v.weight, r: v.reps, bw }
+            : last ? null : { title: `Next, ${shortLiftName(list[nextLift].name)}`, sub: plural(list[nextLift].sets.length, "set"), w: aims[nextLift] ? aims[nextLift].weight : "", r: aims[nextLift] ? aims[nextLift].reps : "", bw: exIsBW(list[nextLift]) }} />
       ) : sheet === "left" && ask ? (
         <Sheet title="Reps left" sub="How many more you had in you on that set." onClose={() => setSheet(null)}>
           {close => (
             <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8, paddingBottom: 4 }}>
-              {[0, 1, 2, 3].map(n => <button key={n} onClick={() => { setRir(n); close(); }} aria-label={`${n === 3 ? "3 or more" : n} reps left in that set`} className="card tap d" style={{ ...center, height: 84, fontSize: 42 }}>{n === 3 ? "3+" : n}</button>)}
+              {[0, 1, 2, 3].map(n => <button key={n} onClick={() => { setRir(n); close(); }} aria-label={`${n === 3 ? "3 or more" : n} reps left in that set`} className="card tap d" style={{ ...center, position: "relative", height: 84, fontSize: 42 }}>{n === 3 ? "3+" : n}<Tick /></button>)}
             </div>
           )}
         </Sheet>
       ) : sheet === "note" && ex ? (
         <NoteSheet name={ex.name} note={note} tone={day} onSave={t => { onNoteChange(ex.name, t); setSheet(null); }} onClose={() => setSheet(null)} />
       ) : sheet === "trend" && ex ? (
-        <LiftSheet name={ex.name} history={history} day={day} onClose={() => setSheet(null)} />
+        <LiftSheet name={ex.name} history={history} day={day} today={!past && !ex.sets.some(s => s.done)} onTarget={() => redraw(x => x + 1)} onClose={() => setSheet(null)} />
       ) : sheet === "swap" || sheet === "add" ? (
         <Sheet title={sheet === "swap" ? `Swap ${shortLiftName(ex.name)}` : "Add a lift"} sub={sheet === "swap" ? "Just for today. Your routine stays the same." : null} onClose={() => setSheet(null)}>
           <ExercisePicker onPick={pickExercise} prefer={sheet === "swap" ? categoryForMuscle(muscleFor(ex.name)) : DAY_CATEGORY[day.id]} tone={day} />
@@ -3807,15 +4158,17 @@ function LiftRow({ ex, aim, day, line, onClick }) {
       <span style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto minmax(94px, auto)", alignItems: "center", gap: 10, height: "100%", borderTop: `1px solid ${line ? c.line : "transparent"}` }}>
         <span className="clip" style={{ fontSize: 17, fontWeight: 600, letterSpacing: "-0.015em", color: all ? c.ink3 : c.ink }}>{shortLiftName(ex.name)}</span>
         {all ? <Check size={18} strokeWidth={3.2} color={day.ink} /> : <span style={{ fontSize: 15, color: n ? day.ink : c.ink3, fontWeight: n ? 600 : 400 }}>{n ? `${n} of ${ex.sets.length}` : plural(ex.sets.length, "set")}</span>}
-        <span className="d" style={{ textAlign: "right", fontSize: 23, color: all ? c.ink3 : c.ink }}>{set ? <SetText col w={set.weight} r={set.reps} bw={bw} /> : <span style={{ fontSize: 18 }}>{ex.targetReps}</span>}</span>
+        <span className="d" style={{ textAlign: "right", fontSize: 23, color: all ? c.ink3 : c.ink }}>{set ? <SetText col short w={set.weight} r={set.reps} bw={bw} /> : <span style={{ fontSize: 18 }}>{ex.targetReps}</span>}</span>
       </span>
     </button>
   );
 }
 
 // A set you're not on, done or still to come, with last time beside it. Tap it to open it.
+// Once it's logged, what it was worth is on the right straight away.
 function SetRow({ s, n, id, weight, reps, day, wide, label, aim, fresh, pr, diff, last, bw, onAsk, onOpen }) {
   const tag = s.warmup ? "Warm-up" : s.rir !== undefined && s.rir !== null ? `${Number(s.rir) >= 3 ? "3+" : s.rir} left` : null;
+  const won = { fontSize: 15, fontWeight: 600, color: c.good, whiteSpace: "nowrap" };
   return (
     <div style={{ position: "relative", display: "grid", gridTemplateColumns: "20px minmax(0, 1fr) auto", alignItems: "center", gap: 12, height: "100%", padding: "0 10px" }}>
       <button onClick={onOpen} aria-label={label} className="cover" />
@@ -3827,12 +4180,12 @@ function SetRow({ s, n, id, weight, reps, day, wide, label, aim, fresh, pr, diff
             <span style={{ fontSize: "0.76em", opacity: 0.78 }}> <span className="fade late" style={{ display: "inline-block" }}>×</span> <span data-glide={`reps ${id}`} data-num="" style={{ display: "inline-block" }}>{reps}</span></span>
           </span>
         ) : <span style={{ fontSize: 16, color: c.ink3 }}>{/[a-z]/i.test(aim) ? aim : `${aim} reps`}</span>}
-        {tag ? <span style={{ fontSize: 14, color: c.ink3, whiteSpace: "nowrap" }}>{tag}</span> : null}
+        {onAsk ? <button onClick={onAsk} className="tap fade late" style={{ ...center, position: "relative", zIndex: 2, alignSelf: "center", height: 32, margin: "-5px 0", padding: "0 13px", borderRadius: 99, flexShrink: 0, background: KEY, fontSize: 14, fontWeight: 600, color: c.ink }}>Reps left?<Tick /></button>
+          : tag ? <span style={{ fontSize: 14, color: c.ink3, whiteSpace: "nowrap" }}>{tag}</span> : null}
       </span>
-      {onAsk ? <button onClick={onAsk} className="tap fade late" style={{ ...center, position: "relative", zIndex: 2, height: 32, padding: "0 13px", marginRight: -3, borderRadius: 99, background: KEY, fontSize: 14, fontWeight: 600, color: c.ink }}>Reps left?</button>
-        : pr ? <span className="fade" style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 15, fontWeight: 600, color: c.good }}><Trophy size={16} strokeWidth={2.5} aria-hidden="true" />{pr === "reps" ? "Rep record" : "New best"}</span>
-        : diff && diff.dir > 0 ? <span style={{ fontSize: 15, fontWeight: 600, color: c.good }}>{diff.text}</span>
-        : last ? <span style={{ fontSize: 15, color: c.ink3 }}><SetText plain col w={last.weight} r={last.reps} bw={bw} /></span> : null}
+      {pr ? <span aria-label={pr === "reps" ? "Rep record" : "New best"} style={{ ...won, display: "flex", alignItems: "center", gap: 6 }}><span className={fresh ? "pop late" : undefined} style={{ display: "flex" }}><Trophy size={17} strokeWidth={2.5} aria-hidden="true" /></span>{viewW() < 400 && onAsk ? null : <span className={fresh ? "fade late" : undefined}>{pr === "reps" ? "Rep record" : "New best"}</span>}</span>
+        : diff && diff.dir > 0 ? <span className={fresh ? "fade late" : undefined} style={won}>{diff.text}</span>
+        : last ? <span style={{ fontSize: 15, color: c.ink3 }}><SetText plain col short w={last.weight} r={last.reps} bw={bw} /></span> : null}
     </div>
   );
 }
@@ -3843,14 +4196,15 @@ const KEY = a(c.ink3, 17);
 // The set you're on. Weight and reps each get a field of their own: what it is under the
 // number, a minus on its left and a plus on its right. Tap a number for the number pad.
 function OpenSet({ id, weight, reps, name, size, arrow, day, pad, caption, unit, last, aim, bw, stepWeight, stepReps, onPad, children }) {
+  const h = tall() ? 58 : 50, word = tall() ? 14 : 13;
   const field = (key, text, step, what) => {
-    const on = pad === key, end = { width: arrow, height: 50, flexShrink: 0, borderRadius: 13, background: KEY, color: c.ink };
+    const on = pad === key, end = { width: arrow, height: h, flexShrink: 0, borderRadius: 13, background: KEY, color: c.ink };
     return (
       <div role="group" aria-label={key} style={{ display: "flex", alignItems: "center", minWidth: 0, padding: 4, borderRadius: 17, background: c.surface, boxShadow: on ? `inset 0 0 0 2px ${day.color}` : "none" }}>
         <HoldBtn label={`Lower ${key}`} onStep={() => step(-1)} style={end}><Minus size={20} strokeWidth={2.6} /></HoldBtn>
-        <button onClick={() => onPad(on ? null : key)} aria-label={`${name} ${key}: ${text || "empty"}`} aria-pressed={on} className="tap" style={{ ...center, flexDirection: "column", flex: 1, minWidth: 0, height: 50 }}>
+        <button onClick={() => onPad(on ? null : key)} aria-label={`${name} ${key}: ${text || "empty"}`} aria-pressed={on} className="tap" style={{ ...center, flexDirection: "column", flex: 1, minWidth: 0, height: h }}>
           <span className="d" data-glide={`${key} ${id}`} data-num="" style={{ display: "inline-block", fontSize: size, lineHeight: 0.92, color: text === "" ? c.ink4 : c.ink }}>{text === "" ? "0" : text}</span>
-          <span className="fade late" style={{ fontSize: 13, lineHeight: "14px", color: c.ink2, whiteSpace: "nowrap" }}>{what}</span>
+          <span className="fade late" style={{ fontSize: word, lineHeight: `${word + 1}px`, color: c.ink2, whiteSpace: "nowrap" }}>{what}</span>
         </button>
         <HoldBtn label={`Raise ${key}`} onStep={() => step(1)} style={end}><Plus size={20} strokeWidth={2.6} /></HoldBtn>
       </div>
@@ -3862,8 +4216,8 @@ function OpenSet({ id, weight, reps, name, size, arrow, day, pad, caption, unit,
         {field("weight", weight, stepWeight, unit)}
         {field("reps", reps, stepReps, reps === "1" ? "rep" : "reps")}
       </div>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, minHeight: 25, padding: "0 4px 0 10px", fontSize: 14, color: c.ink2 }}>
-        <span className="clip">{caption}</span>{last ? <span style={{ whiteSpace: "nowrap" }}>Last time <SetText plain col w={last.weight} r={last.reps} bw={bw} /></span> : aim ? <span style={{ whiteSpace: "nowrap" }}>{/[a-z]/i.test(aim) ? aim : `Aim for ${aim} reps`}</span> : null}
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, minHeight: tall() ? 29 : 25, padding: "0 4px 0 10px", fontSize: word + 1, color: c.ink2 }}>
+        <span className="clip">{caption}</span>{last ? <span style={{ whiteSpace: "nowrap" }}>Last time <SetText plain col short w={last.weight} r={last.reps} bw={bw} /></span> : aim ? <span style={{ whiteSpace: "nowrap" }}>{/[a-z]/i.test(aim) ? aim : `Aim for ${aim} reps`}</span> : null}
       </div>
       {pad ? null : <div style={{ display: "flex", gap: 6 }}>{children}</div>}
     </div>
@@ -3891,22 +4245,24 @@ const useLeft = rest => { useNow(250); return rest.endsAt - Date.now(); };
 const restText = left => (left > 0 ? fmtClock(left + 999) : `+${fmtClock(-left)}`);
 function RestPill({ rest, day, onOpen, onClear }) {
   const left = useLeft(rest), over = left <= 0;
-  useEffect(() => { if (over) haptic(); }, [over]);
+  useEffect(() => { if (over && left > -2000) haptic(); }, [over]);
   useEffect(() => { if (left < -15 * 60000) onClear(); }, [left < -15 * 60000]);
   return (
-    <button onClick={onOpen} aria-label={over ? "Rest is up" : `Rest, ${Math.ceil(left / 1000)} seconds left`} className="tap num rise" style={{ display: "flex", alignItems: "center", gap: 7, height: 40, padding: "0 14px", borderRadius: 99, flexShrink: 0, background: over ? day.color : c.surface, color: over ? day.on : c.ink, boxShadow: over ? "none" : "var(--lift)", transition: "background 300ms ease, color 300ms ease" }}>
-      {window.innerWidth < 400 ? null : <span style={{ fontSize: 14, opacity: over ? 0.9 : 0.65 }}>Rest</span>}
+    <button onClick={onOpen} aria-label={over ? "Rest is up" : `Rest, ${Math.ceil(left / 1000)} seconds left`} className="tap num rise" style={{ position: "relative", display: "flex", alignItems: "center", gap: 7, height: 40, padding: "0 14px", borderRadius: 99, flexShrink: 0, background: over ? day.color : c.surface, color: over ? day.on : c.ink, boxShadow: over ? "none" : "var(--lift)", transition: "background 300ms ease, color 300ms ease" }}>
+      {over && left > -4000 ? <span aria-hidden="true" className="ring" style={{ position: "absolute", inset: 0, borderRadius: 99, color: day.color }} /> : null}
+      {viewW() < 400 ? null : <span style={{ fontSize: 14, opacity: over ? 0.9 : 0.65 }}>Rest</span>}
       <span className="d" style={{ fontSize: 24 }}>{restText(left)}</span>
     </button>
   );
 }
-function RestSheet({ rest, day, onAdjust, onClear, onClose }) {
+function RestSheet({ rest, day, next, onAdjust, onClear, onClose }) {
   const left = useLeft(rest), over = left <= 0;
   return (
     <Sheet title={over ? "Rest is up" : "Rest"} onClose={onClose}>
       {close => (
         <>
           <div role="timer" className="d" style={{ fontSize: 132, textAlign: "center", padding: "4px 0 26px", color: over ? day.ink : c.ink }}>{restText(left)}</div>
+          {next ? <div className="card num" style={{ marginBottom: 8 }}><Row first title={next.title} sub={next.sub} style={{ minHeight: 68, padding: "11px 18px" }}>{Number(next.r) > 0 ? <span className="d" style={{ fontSize: 30, whiteSpace: "nowrap" }}><SetText short w={next.w} r={next.r} bw={next.bw} /></span> : null}</Row></div> : null}
           <div style={{ display: "flex", gap: 8 }}>
             <Btn kind="card" label="Shorten rest by 15 seconds" onClick={() => { haptic(); onAdjust(-15); }} style={{ height: 60 }}>−15 sec</Btn>
             <Btn kind="card" label="Add 30 seconds of rest" onClick={() => { haptic(); onAdjust(30); }} style={{ height: 60 }}>+30 sec</Btn>
@@ -3934,7 +4290,7 @@ function HoldBtn({ onStep, label, children, style }) {
       onPointerDown={() => { held.current = false; stop(); let ms = 130; const run = () => { if (rowSliding) return; held.current = true; cb.current(); ms = Math.max(55, ms * 0.9); t.current = setTimeout(run, ms); }; t.current = setTimeout(run, 420); }}
       onPointerUp={stop} onPointerCancel={stop} onPointerLeave={stop}
       onClick={() => { stop(); if (held.current) { held.current = false; return; } haptic(); cb.current(); }}
-      style={{ ...center, ...style }}>{children}</button>
+      style={{ ...center, position: "relative", ...style }}>{children}<Tick /></button>
   );
 }
 // What to put on each side of the bar, biggest first
@@ -3983,22 +4339,22 @@ function Keypad({ kind, value, last, step = STEP_OPTIONS[0], onChange, onNext, n
     window.addEventListener("keydown", f);
     return () => window.removeEventListener("keydown", f);
   }, []);
-  const key = { ...center, height: 50, borderRadius: 15, background: KEY, fontSize: 25, fontWeight: 550 };
+  const h = tall() ? 54 : 50, key = { ...center, position: "relative", height: h, borderRadius: 15, background: KEY, fontSize: 25, fontWeight: 550 };
   return (
     <div role="group" aria-label="Number pad" className="fade" style={{ marginTop: 6 }}>
       <div style={{ display: "flex", gap: 6 }}>
         {chips.map(x => {
           const on = kind === "reps" && String(value) === x.set;
-          return <button key={x.label} onClick={() => chip(x)} className="tap num" style={{ ...center, flex: /^(Last|Best)/.test(x.label) ? 1.6 : 1, height: 42, borderRadius: 99, fontSize: 16, fontWeight: 650, whiteSpace: "nowrap", background: on ? a(tone.color, 14) : "transparent", color: on ? tone.ink : c.ink2, boxShadow: on ? "none" : `inset 0 0 0 1.5px ${c.line}` }}>{x.label}</button>;
+          return <button key={x.label} onClick={() => chip(x)} className="tap num" style={{ ...center, position: "relative", flex: /^(Last|Best)/.test(x.label) ? 1.6 : 1, height: 42, borderRadius: 99, fontSize: 16, fontWeight: 650, whiteSpace: "nowrap", background: on ? a(tone.color, 14) : "transparent", color: on ? tone.ink : c.ink2, boxShadow: on ? "none" : `inset 0 0 0 1.5px ${c.line}` }}>{x.label}<Tick /></button>;
         })}
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gridAutoRows: 50, gap: 6, marginTop: 8 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gridAutoRows: h, gap: 6, marginTop: 8 }}>
         {["1", "2", "3", "back", "4", "5", "6", "go", "7", "8", "9", ".", "0", "hide"].map(k => (
-          k === "go" ? <button key={k} onClick={onNext} disabled={!ready} className="tap" style={{ ...center, gridColumn: 4, gridRow: "2 / 5", borderRadius: 15, background: ready ? tone.color : KEY, color: ready ? tone.on : c.ink4, fontSize: 18, fontWeight: 650 }}>{next}</button>
-            : k === "back" ? <button key={k} onClick={() => press("back")} className="tap" aria-label="Delete digit" style={key}><Delete size={24} strokeWidth={2} /></button>
+          k === "go" ? <button key={k} onClick={onNext} disabled={!ready} className="tap" style={{ ...center, position: "relative", gridColumn: 4, gridRow: "2 / 5", borderRadius: 15, background: ready ? tone.color : KEY, color: ready ? tone.on : c.ink4, fontSize: 18, fontWeight: 650 }}>{next}{ready ? <Tick /> : null}</button>
+            : k === "back" ? <button key={k} onClick={() => press("back")} className="tap" aria-label="Delete digit" style={key}><Delete size={24} strokeWidth={2} /><Tick /></button>
             : k === "hide" ? (onClose ? <button key={k} onClick={onClose} className="tap" aria-label="Hide number pad" style={{ ...key, background: "transparent", color: c.ink3 }}><ChevronDown size={25} strokeWidth={2.3} /></button> : <span key={k} />)
             : k === "." && !decimal ? <span key={k} />
-            : <button key={k} onClick={() => press(k)} className="tap num" aria-label={k === "." ? "Decimal point" : k} style={key}>{k}</button>
+            : <button key={k} onClick={() => press(k)} className="tap num" aria-label={k === "." ? "Decimal point" : k} style={key}>{k}<Tick /></button>
         ))}
       </div>
     </div>
@@ -4062,7 +4418,8 @@ function ExercisePicker({ onPick, prefer, tone = PROG }) {
 }
 // ═══════════════════════════════════════════════════════════════════════════
 // TREND CHART — true time scale; touch and drag to read any session
-// Drawn in the color of the tile it sits on. New bests are ringed.
+// Drawn in the color of the tile it sits on. New bests are ringed. Three weeks or more
+// away (`off`, in weeks) is a short dotted gap, so the line only shows training.
 // ═══════════════════════════════════════════════════════════════════════════
 function TrendChart({ points, tone, height = 200, step, goalY, goalLabel, refY, format = v => v, onScrub, side = 20 }) {
   const ref = useRef(null);
@@ -4089,27 +4446,32 @@ function TrendChart({ points, tone, height = 200, step, goalY, goalLabel, refY, 
   const Y = v => pad.t + (1 - (v - lo) / (hi - lo)) * (height - pad.t - pad.b);
   const ticks = niceTicks(lo, hi).filter(v => !showGoal || Math.abs(Y(v) - Y(goalY)) > 14);
   pad.r = 30 + 7 * Math.max(3, ...ticks.map(v => String(format(v)).length)); // room for the numbers
-  const X = t => pad.l + ((t - t0) / (t1 - t0 || 1)) * (w - pad.l - pad.r);
-  const P = points.map(p => [X(p.t), Y(p.v)]);
-  let d;
-  if (step) { d = `M${P[0][0].toFixed(1)} ${P[0][1].toFixed(1)}`; for (let i = 1; i < P.length; i++) d += ` H${P[i][0].toFixed(1)} V${P[i][1].toFixed(1)}`; }
-  else d = curvePath(P);
+  const steps = points.map((p, i) => (i && !p.off ? p.t - points[i - 1].t : 0)), days = steps.reduce((n, x) => n + x, 0) || 1;
+  const gapW = 30, inner = w - pad.l - pad.r - gapW * points.filter((p, i) => i && p.off).length;
+  let x = pad.l;
+  const P = points.map((p, i) => [(x += i ? (p.off ? gapW : (steps[i] / days) * inner) : 0), Y(p.v)]);
   const base = height - pad.b, last = P[P.length - 1];
+  const runs = P.reduce((l, p, i) => { if (!i || points[i].off) l.push([]); l[l.length - 1].push(p); return l; }, []);
+  const path = l => (step ? l.map((p, i) => (i ? `H${p[0].toFixed(1)} V${p[1].toFixed(1)}` : `M${p[0].toFixed(1)} ${p[1].toFixed(1)}`)).join(" ") : curvePath(l));
+  // A gap says how long it was, if there's room between the dates and the gap before it
+  let clear = pad.l + 58;
+  const gaps = points.map((p, i) => (i && p.off ? { i, x: (P[i - 1][0] + P[i][0]) / 2, text: `${p.off} weeks off` } : null)).filter(Boolean)
+    .map(g => { const half = 38, at = Math.max(clear + half, g.x), fits = at - g.x < 30 && at + half < w - pad.r - 50; if (fits) clear = at + half + 8; return { ...g, at: fits ? at : null }; });
   const sel = idx !== null && P[idx] ? P[idx] : null;
   const marks = points.map((p, i) => (p.mark ? i : -1)).filter(i => i >= 0).slice(-14);
   const pick = e => {
-    const x = e.clientX - ref.current.getBoundingClientRect().left;
+    const x = finger(e).x - boxOf(ref.current).left;
     let b = 0;
     P.forEach((p, i) => { if (Math.abs(p[0] - x) < Math.abs(P[b][0] - x)) b = i; });
     if (b !== idx) { setIdx(b); onScrub && onScrub(b); }
   };
-  const clear = () => { setIdx(null); onScrub && onScrub(null); };
+  const clearPick = () => { setIdx(null); onScrub && onScrub(null); };
   const txt = { fontSize: 12, fontWeight: 550, fill: soft, fontVariantNumeric: "tabular-nums" };
   return (
     <div ref={ref} style={{ width: "100%", touchAction: "pan-y", userSelect: "none", WebkitUserSelect: "none", WebkitTouchCallout: "none" }}
       onPointerDown={e => { try { e.currentTarget.setPointerCapture(e.pointerId); } catch {} pick(e); }}
       onPointerMove={e => { if (e.pointerType === "mouse" || idx !== null) pick(e); }}
-      onPointerUp={e => { if (e.pointerType !== "mouse") clear(); }} onPointerCancel={clear} onPointerLeave={clear}
+      onPointerUp={e => { if (e.pointerType !== "mouse") clearPick(); }} onPointerCancel={clearPick} onPointerLeave={clearPick}
     >
       <svg width={w} height={height} role="img" aria-label={`Trend from ${format(vs[0])} on ${fmtDate(t0)} to ${format(vs[vs.length - 1])} on ${fmtDate(t1)}`} style={{ display: "block" }}>
         {ticks.map(v => (
@@ -4125,9 +4487,14 @@ function TrendChart({ points, tone, height = 200, step, goalY, goalLabel, refY, 
             <text x={pad.l} y={Y(goalY) - 7} style={{ ...txt, fontSize: 13, fontWeight: 650, fill: line }}>{goalLabel}</text>
           </>
         ) : null}
-        <path className="chart-area" d={`${d} L${last[0].toFixed(1)} ${base} L${P[0][0].toFixed(1)} ${base} Z`} style={{ fill: a(tone.on, 13) }} />
-        <path className="chart-line" pathLength="1" d={d} fill="none" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" style={{ stroke: line }} />
+        {runs.map((l, i) => (
+          <g key={i}>
+            <path className="chart-area" d={`${path(l)} L${l[l.length - 1][0].toFixed(1)} ${base} L${l[0][0].toFixed(1)} ${base} Z`} style={{ fill: a(tone.on, 13) }} />
+            <path className="chart-line" pathLength="1" d={path(l)} fill="none" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" style={{ stroke: line }} />
+          </g>
+        ))}
         <g className="chart-marks">
+          {gaps.map(g => <line key={g.i} x1={P[g.i - 1][0]} y1={P[g.i - 1][1]} x2={P[g.i][0]} y2={P[g.i][1]} strokeWidth="2.6" strokeLinecap="round" strokeDasharray="0.1 6.5" style={{ stroke: soft }} />)}
           {marks.map(i => <circle key={i} cx={P[i][0]} cy={P[i][1]} r="3.6" strokeWidth="2.2" style={{ fill: back, stroke: line }} />)}
           <circle cx={last[0]} cy={last[1]} r="6.5" strokeWidth="3" style={{ fill: line, stroke: back }} />
         </g>
@@ -4138,6 +4505,7 @@ function TrendChart({ points, tone, height = 200, step, goalY, goalLabel, refY, 
           </g>
         ) : null}
         <text x={pad.l} y={height - 7} style={txt}>{fmtDate(t0)}</text>
+        {gaps.map(g => (g.at ? <text key={g.i} x={g.at} y={height - 7} textAnchor="middle" style={txt}>{g.text}</text> : null))}
         {last[0] - pad.l > 90 ? <text x={w - pad.r + 6} y={height - 7} textAnchor="end" style={txt}>{fmtDate(t1)}</text> : null}
       </svg>
     </div>
@@ -4151,7 +4519,8 @@ function TrendChart({ points, tone, height = 200, step, goalY, goalLabel, refY, 
 const RANGES = [{ key: 30, label: "1M" }, { key: 91, label: "3M" }, { key: 182, label: "6M" }, { key: 0, label: "All" }];
 const toneFor = name => DAYS.find(d => d.exercises.some(e => e.name === name)) || PROG;
 
-function LiftInsight({ name, history, tone, compact, header, onGoalChange, onFixUnits }) {
+// `today` is for a sheet opened mid-workout, before the lift's first set: then its next time is now.
+function LiftInsight({ name, history, tone, compact, today, header, onGoalChange, onFixUnits, onTarget }) {
   const inRoutine = DAYS.flatMap(d => d.exercises).find(e => e.name === name) || {};
   const full = useMemo(() => exerciseTimeSeries(history, name), [history, name]);
   const brk = logBreak(name, full);
@@ -4161,7 +4530,6 @@ function LiftInsight({ name, history, tone, compact, header, onGoalChange, onFix
   const repsText = inRoutine.reps || "8–12";
   const rec = recommendNextSet(history, name, repsText, bw);
   const jump = useMemo(() => nextJump(history, name, repsText, bw), [history, name, bw]);
-  const st = hasE ? liftStatus(series) : null;
   const gp = hasE ? goalProgress(name, series, repsText, bw) : null;
   const prs = useMemo(() => computePRs(brk ? history.filter(w => w.startedAt >= brk.t) : history).find(p => p.name === name), [history, name]);
   const tn = useMemo(() => liftThenNow(history, name), [history, name]);
@@ -4176,7 +4544,7 @@ function LiftInsight({ name, history, tone, compact, header, onGoalChange, onFix
     for (const w of history) {
       const ex = (w.exercises || []).find(e => e.name === name);
       const work = ex ? ex.sets.filter(s => s.done && !s.warmup) : [];
-      if (work.length && (!brk || w.startedAt >= brk.t)) out.push({ t: w.startedAt, sets: work });
+      if (work.length && (!brk || w.startedAt >= brk.t)) out.push({ id: w.id, t: w.startedAt, sets: work });
     }
     return out;
   }, [history, name, brk && brk.t]);
@@ -4186,7 +4554,7 @@ function LiftInsight({ name, history, tone, compact, header, onGoalChange, onFix
   // New bests are marked over the whole log, then the range is cut out of it
   const val = s => (metric === "e1rm" ? s.e1rm : metric === "top" ? s.top : s.vol);
   let bestSoFar = -Infinity;
-  const all = series.map((s, i) => { const v = val(s), mark = i > 0 && v > bestSoFar; bestSoFar = Math.max(bestSoFar, v); return { t: s.date, v, mark, s }; });
+  const all = series.map((s, i) => { const v = val(s), mark = i > 0 && v > bestSoFar, off = i ? Math.floor((s.date - series[i - 1].date) / 604800000) : 0; bestSoFar = Math.max(bestSoFar, v); return { t: s.date, v, mark, s, off: off >= 3 ? off : 0 }; });
   const lastT = all[all.length - 1].t;
   const inRange = days => (days ? all.filter(p => p.t >= lastT - days * 86400000) : all);
   const ranges = RANGES.filter(r => !r.key || (inRange(r.key).length >= 2 && inRange(r.key).length < all.length));
@@ -4197,24 +4565,16 @@ function LiftInsight({ name, history, tone, compact, header, onGoalChange, onFix
   const fmtV = v => (bwTop ? (v > 0 ? `+${v}` : "BW") : metric === "vol" ? Math.round(v).toLocaleString("en-US") : String(v));
   const goalY = metric === "e1rm" && gp && gp.targetE ? gp.targetE : metric === "top" && gp ? gp.goal : undefined;
   const topVol = series.reduce((b, s) => (s.vol > b.vol ? s : b), series[0]);
-  const shownSessions = compact ? sessions.slice(0, 4) : allSessions ? sessions : sessions.slice(0, 5);
-
-  let tip = null;
-  if (st && st.key === "stalled") {
-    const rir = sessions.slice(0, 3).flatMap(s => s.sets.map(x => x.rir)).filter(x => x !== undefined && x !== null);
-    tip = rir.length && rir.filter(x => Number(x) === 0).length >= rir.length / 2
-      ? "No new best in three sessions, and you're training to failure. Drop about 10% and build back up over two or three sessions."
-      : "No new best in three sessions. Take the last set closer to failure, or drop about 10% and build back up.";
-  }
+  const show = Math.min(sessions.length, compact ? 4 : allSessions ? Infinity : 5);
 
   return (
     <div>
-      <Tile tone={tone} style={{ padding: "18px 0 0" }}>
+      <Tile tone={tone} style={{ padding: "16px 0 0" }}>
         <div style={{ padding: "0 20px" }}>
           {header}
-          <div style={{ fontSize: 15, fontWeight: 600, marginTop: header ? 16 : 0 }}>{at ? fmtFull(at.t) : { e1rm: "Estimated one-rep max", top: "Heaviest set", vol: "Pounds lifted per session" }[metric]}</div>
-          <div style={{ display: "flex", alignItems: "baseline", gap: 7, marginTop: 6 }}>
-            <span className="d" style={{ fontSize: compact ? 78 : 96, whiteSpace: "nowrap", marginLeft: -2 }}>
+          <div style={{ fontSize: 15, fontWeight: 600, marginTop: header ? 12 : 0 }}>{at ? fmtFull(at.t) : { e1rm: "Estimated one-rep max", top: "Heaviest set", vol: "Pounds lifted per session" }[metric]}</div>
+          <div style={{ display: "flex", alignItems: "baseline", gap: 7, marginTop: 5 }}>
+            <span className="d" style={{ fontSize: compact ? 78 : 88, whiteSpace: "nowrap", marginLeft: -2 }}>
               {at ? fmtV(cur.v) : <CountUp id={`lift-${name}-${metric}`} value={cur.v} format={v => fmtV(metric === "vol" ? v : Math.round(v * 2) / 2)} />}
             </span>
             {!bwTop || cur.v > 0 ? <span style={{ fontSize: 19, fontWeight: 600, opacity: 0.85 }}>{bwTop ? "lb added" : "lb"}</span> : null}
@@ -4229,12 +4589,12 @@ function LiftInsight({ name, history, tone, compact, header, onGoalChange, onFix
         {pts.length >= 2 ? (
           <>
             <div style={{ marginTop: 6 }}>
-              <TrendChart key={`${metric}-${range}`} points={pts} tone={tone} height={compact ? 172 : 210} step={metric === "top"} goalY={goalY} goalLabel={gp ? (metric === "e1rm" ? `Goal ${gp.goal} × ${gp.reps}` : `Goal ${gp.goal}`) : ""} format={v => (metric === "vol" ? fmtNum(v) : bwTop ? (v > 0 ? `+${v}` : "BW") : v)} onScrub={setScrub} />
+              <TrendChart key={`${metric}-${range}`} points={pts} tone={tone} height={chartH(compact ? 0.18 : 0.176)} step={metric === "top"} goalY={goalY} goalLabel={gp ? (metric === "e1rm" ? `Goal ${gp.goal} × ${gp.reps}` : `Goal ${gp.goal}`) : ""} format={v => (metric === "vol" ? fmtNum(v) : bwTop ? (v > 0 ? `+${v}` : "BW") : v)} onScrub={setScrub} />
             </div>
-            <div style={{ padding: "8px 14px 14px" }}>
+            <div style={{ padding: "6px 14px 14px" }}>
               {ranges.length > 1 ? (
-                <div style={{ display: "flex", justifyContent: "center", gap: 4, marginBottom: 10 }}>
-                  {ranges.map(r => <button key={r.label} onClick={() => { setRange(r.key); setScrub(null); haptic(); }} aria-pressed={r.key === range} className="tap" style={{ ...center, minWidth: 58, height: 36, borderRadius: 99, fontSize: 15, fontWeight: 650, background: r.key === range ? a(tone.on, 22) : "transparent" }}>{r.label}</button>)}
+                <div style={{ display: "flex", justifyContent: "center", gap: 4, marginBottom: 8 }}>
+                  {ranges.map(r => <button key={r.label} onClick={() => { setRange(r.key); setScrub(null); haptic(); }} aria-pressed={r.key === range} className="tap" style={{ ...center, position: "relative", minWidth: 58, height: 36, borderRadius: 99, fontSize: 15, fontWeight: 650, background: r.key === range ? a(tone.on, 22) : "transparent" }}>{r.label}<Tick /></button>)}
                 </div>
               ) : null}
               <Segmented tone={tone} value={metric} onChange={m => { setMetric(m); setScrub(null); }} options={[...(hasE ? [{ value: "e1rm", label: "Est. max" }] : []), { value: "top", label: "Heaviest" }, { value: "vol", label: "Volume" }]} />
@@ -4245,7 +4605,7 @@ function LiftInsight({ name, history, tone, compact, header, onGoalChange, onFix
 
       {brk && onFixUnits ? <div style={{ padding: "14px 16px 0" }}><UnitCallout name={name} onOpen={onFixUnits} /></div> : null}
 
-      {rec ? <NextTime rec={rec} jump={jump} bw={bw} tone={tone} tip={tip} /> : null}
+      {rec && (!compact || today) ? <NextTime {...{ name, history, rec, jump, bw, today }} rir={sessions.slice(0, 3).flatMap(x => x.sets.map(q => q.rir)).filter(x => x !== undefined && x !== null)} onChange={onTarget} /> : null}
 
       {!compact && tn ? (
         <>
@@ -4254,7 +4614,7 @@ function LiftInsight({ name, history, tone, compact, header, onGoalChange, onFix
             {[["then", tn.then], ["now", tn.now]].map(([k, x], i) => (
               <div key={k}>
                 <div style={{ fontSize: 14, color: c.ink3 }}>{thenNowDates(tn)[i]}</div>
-                <div className="d" style={{ fontSize: tn.bw ? "min(33px, 7.5vw)" : "min(40px, 9.6vw)", marginTop: 7, whiteSpace: "nowrap", color: i ? c.ink : c.ink3 }}><SetText w={x.w} r={x.r} bw={tn.bw} /></div>
+                <div className="d" style={{ fontSize: tn.bw ? "min(33px, calc(var(--vw) * 7.5))" : "min(40px, calc(var(--vw) * 9.6))", marginTop: 7, whiteSpace: "nowrap", color: i ? c.ink : c.ink3 }}><SetText w={x.w} r={x.r} bw={tn.bw} /></div>
               </div>
             ))}
           </div>
@@ -4275,9 +4635,9 @@ function LiftInsight({ name, history, tone, compact, header, onGoalChange, onFix
         </>
       ) : null}
 
-      <H2 aside={brk ? `${full.length - series.length} older hidden` : sessions.length > shownSessions.length ? `last ${shownSessions.length} of ${sessions.length}` : null}>Sessions</H2>
+      <H2 aside={brk ? `${full.length - series.length} older hidden` : sessions.length > show ? `last ${show} of ${sessions.length}` : null}>Sessions</H2>
       <div className="card" style={{ margin: "0 16px", overflow: "hidden" }}>
-        <SetGrid first="Set" tail={hasE ? "Est. max" : null} lead={76} rows={sessionRows(shownSessions, all, bw, hasE)} />
+        <SetGrid first="Set" tail={hasE ? "Est. max" : null} lead={76} rows={sessionRows(name, history, sessions, show, all, bw, hasE)} />
         {!compact && sessions.length > 5 ? <button onClick={() => setAllSessions(!allSessions)} className="tap" style={{ ...center, width: "100%", height: 50, borderTop: `1px solid ${c.hair}`, fontSize: 15, fontWeight: 600, color: c.ink2 }}>{allSessions ? "Show fewer" : `Show all ${sessions.length}`}</button> : null}
       </div>
 
@@ -4286,16 +4646,20 @@ function LiftInsight({ name, history, tone, compact, header, onGoalChange, onFix
   );
 }
 
-// What to do next, and how close last time was to moving up
-function NextTime({ rec, jump, bw, tone, tip }) {
-  const to = jump ? (bw ? `BW+${jump.next}` : `${jump.next} lb`) : "";
+// What to do next, and how close last time was to moving up. A lift that's stuck says so and
+// offers to come down 10%, which changes the target everywhere until it's been done once.
+function NextTime({ name, history, rec, jump, bw, today, rir, onChange }) {
+  const stuck = stuckOn(history, name), when = today ? "today" : "next time", lighter = !!stuck && tenthOff(stuck.weight, name, bw) < stuck.weight;
+  const all = rir.filter(x => Number(x) === 0).length, push = rir.length > 1 && all < rir.length / 2;
+  const change = fn => { haptic(); fn(); onChange(); };
   return (
     <>
-      <H2>Next time</H2>
+      <H2>{today ? "Today" : "Next time"}</H2>
       <div className="card" style={{ margin: "0 16px", padding: "18px" }}>
         <div className="d" style={{ fontSize: 52 }}><SetText w={rec.weight} r={rec.reps} bw={bw} /></div>
         <p style={{ fontSize: 16, color: c.ink2, marginTop: 9, lineHeight: 1.4 }}>
-          {rec.comeback ? `${cap(rec.rationale)}.` : rec.increase ? `Every set hit ${jump ? jump.max : "the top"} last time, so the weight goes up.` : jump && !jump.ready ? `${plural(jump.toGo, "more rep")} across your top sets and you go up to ${to}.` : `${cap(rec.rationale)}.`}
+          {rec.comeback ? `${cap(rec.rationale)}.` : rec.ease ? "About 10% lighter for more reps, then it builds back up from there."
+            : rec.increase ? `Every set hit ${jump ? jump.max : "the top"} last time, so the weight goes up.` : jump && !jump.ready ? `${plural(jump.toGo, "more rep")} across your top sets and you go up to ${bw ? `BW+${jump.next}` : `${jump.next} lb`}.` : `${cap(rec.rationale)}.`}
         </p>
         {jump && !rec.comeback && jump.max <= 20 ? (
           <div style={{ borderTop: `1px solid ${c.hair}`, marginTop: 16, paddingTop: 13 }}>
@@ -4305,24 +4669,36 @@ function NextTime({ rec, jump, bw, tone, tip }) {
             </div>
           </div>
         ) : null}
-        {tip ? <p style={{ marginTop: 14, padding: "12px 14px", borderRadius: 14, background: a(c.caution, 12), fontSize: 15, lineHeight: 1.45 }}>{tip}</p> : null}
+        {rec.ease ? <Btn onClick={() => change(() => setEased(history, name, false))} style={{ height: 48, marginTop: 16 }}>Go back to {inLb(jump ? jump.weight : "", bw)}</Btn> : null}
+        {stuck ? (
+          <div style={{ marginTop: 16, padding: "14px 14px 12px", borderRadius: 18, background: a(c.caution, 11) }}>
+            <div style={{ fontSize: 16, fontWeight: 650, letterSpacing: "-0.01em" }}>No new best in {stuck.n} sessions</div>
+            <p style={{ fontSize: 15, lineHeight: 1.45, marginTop: 3, color: c.ink2 }}>
+              {!lighter ? "Take your last set closer to failure, or add one more set."
+                : push ? "You've had reps left in most sets, so push those first. If it still won't move, go 10% lighter and build back up."
+                : `${rir.length > 1 ? "You're already going to failure, so more effort won't fix it. Go" : "Take your last set closer to failure, or go"} 10% lighter for more reps and build back up.`}
+            </p>
+            <div style={{ display: "flex", gap: 6, marginTop: 12 }}>
+              {lighter ? <Btn kind="card" size="m" onClick={() => change(() => setEased(history, name, true))} style={{ flex: 1, borderRadius: 15 }}>Take 10% off {when}</Btn> : null}
+              <Btn kind="plain" size="m" onClick={() => change(() => setHeld(history, name))} style={{ width: lighter ? 86 : "100%", flexShrink: 0, padding: 0 }}>Not now</Btn>
+            </div>
+          </div>
+        ) : null}
       </div>
     </>
   );
 }
 
-// Each session as a row of sets, and whether it was better than the one before
-function sessionRows(sessions, all, bw, hasE) {
-  const measure = p => (hasE ? p.s.e1rm : p.s.top) || 0;
-  const best = Math.max(1, ...all.map(measure)), byT = new Map(all.map((p, i) => [p.t, i]));
-  return sessions.map((s, i) => {
-    const idx = byT.get(s.t), p = all[idx];
+// Each session as a row of sets, what it added to the one before, and the records it broke
+function sessionRows(name, history, sessions, show, all, bw, hasE) {
+  const byT = new Map(all.map(p => [p.t, p])), facts = factsFor(history);
+  return sessions.slice(0, show).map((s, i) => {
+    const p = byT.get(s.t), newer = sessions[i - 1], older = sessions[i + 1];
     if (!p) return null;
-    const v = measure(p), diff = idx > 0 ? v - measure(all[idx - 1]) : 0;
-    const newer = sessions[i - 1], gap = newer ? Math.round((newer.t - s.t) / 604800000) : 0;
+    const gap = newer ? Math.floor((newer.t - s.t) / 604800000) : 0, d = older ? liftDiff(s.sets, older.sets) : null, pr = (facts.get(s.id) || NO_FACTS).prs.find(x => x.name === name);
     return {
-      key: s.t, title: fmtDate(s.t), sets: s.sets, bw, tail: v, gap: gap >= 3 ? `${gap} weeks off` : null,
-      sub: v === best ? "Your best" : !idx ? "First one" : diff > 0 ? `Up ${diff} lb` : diff < 0 ? `Down ${-diff} lb` : "Same", up: v === best || diff > 0,
+      key: s.t, title: fmtDate(s.t), sets: s.sets, bw, pr, trophy: !!pr, tail: (hasE ? p.s.e1rm : p.s.top) || 0, gap: gap >= 3 ? `${gap} weeks off` : null,
+      sub: d ? d.text : "First one", up: !!d && d.dir > 0,
     };
   }).filter(Boolean);
 }
@@ -4344,7 +4720,7 @@ function GoalSheet({ name, bw, reps, now, tone, onSave, onClose }) {
   );
 }
 
-function LiftScreen({ name, history, onBack, onFixUnits }) {
+function LiftScreen({ name, history, onBack, onFixUnits, onTarget }) {
   const tone = toneFor(name);
   const [, bump] = useState(0);
   const [share, setShare] = useState(false);
@@ -4352,21 +4728,21 @@ function LiftScreen({ name, history, onBack, onFixUnits }) {
   return (
     <div style={{ paddingBottom: 44 }}>
       <TopBar title={shortLiftName(name)} onBack={onBack} right={tn ? <RoundBtn label="Share then and now" lift onClick={() => setShare(true)}><Share size={19} strokeWidth={2.2} /></RoundBtn> : null} />
-      <LiftInsight key={history.length + String(!!logBreak(name, exerciseTimeSeries(history, name)))} name={name} history={history} tone={tone} onFixUnits={onFixUnits} onGoalChange={() => bump(x => x + 1)}
+      <LiftInsight key={history.length + String(!!logBreak(name, exerciseTimeSeries(history, name)))} name={name} history={history} tone={tone} onFixUnits={onFixUnits} onGoalChange={() => bump(x => x + 1)} onTarget={() => { bump(x => x + 1); onTarget(); }}
         header={<h1 className="d" style={{ fontSize: 36, lineHeight: 0.98, textWrap: "balance" }}>{name}</h1>} />
       {share ? <ShareSheet spec={liftCard(tn, comparableSeries(name, exerciseTimeSeries(history, name)), tone.id)} onClose={() => setShare(false)} /> : null}
     </div>
   );
 }
-function LiftSheet({ name, history, day, onClose }) {
-  return <Sheet flush title={shortLiftName(name)} onClose={onClose}><LiftInsight name={name} history={history} tone={day} compact /></Sheet>;
+function LiftSheet({ name, history, day, today, onTarget, onClose }) {
+  return <Sheet flush title={shortLiftName(name)} onClose={onClose}><LiftInsight {...{ name, history, today, onTarget }} tone={day} compact /></Sheet>;
 }
 // ═══════════════════════════════════════════════════════════════════════════
 // PROGRESS
 // Opens on the one number that answers "am I getting stronger?", then every
 // lift, every muscle, the work behind it, and the records.
 // ═══════════════════════════════════════════════════════════════════════════
-function ProgressScreen({ history, onOpenExercise, onFixUnits, start, nudge }) {
+function ProgressScreen({ history, rev, onOpenExercise, onFixUnits, start, nudge }) {
   // The ranges with enough in them for a real trend; "All" is always there
   const ranges = useMemo(() => {
     const span = history.length ? (Date.now() - Math.min(...history.map(w => w.startedAt))) / (7 * 86400000) : 0, all = strengthIndex(history, 0);
@@ -4389,15 +4765,15 @@ function ProgressScreen({ history, onOpenExercise, onFixUnits, start, nudge }) {
     <div>
       <StatusScrim />
       <PageHead title="Progress">{idx ? <RoundBtn label="How strength is measured" lift onClick={() => setInfo(true)}><Info size={20} strokeWidth={2.1} /></RoundBtn> : null}</PageHead>
-      <Tile tone={PROG} style={{ padding: `18px 0 ${chart ? 8 : 24}px` }}>
+      <Tile tone={PROG} style={{ padding: `17px 0 ${chart ? 8 : 24}px` }}>
         <div style={{ padding: "0 20px" }}>
           {idx ? (
             <>
               <div style={{ fontSize: 17, fontWeight: 650 }}>{at ? `Week of ${fmtDate(at.t)}` : idx.change >= 0.5 ? "You're stronger by" : "Overall strength"}</div>
-              <div className="d" style={{ fontSize: 118, letterSpacing: "-0.02em", marginTop: 6, marginLeft: -4, whiteSpace: "nowrap" }}>
+              <div className="d" style={{ fontSize: 104, letterSpacing: "-0.02em", marginTop: 4, marginLeft: -4, whiteSpace: "nowrap" }}>
                 {at ? fmtPct(at.v - 100).replace("+", "") : <CountUp id="strength" value={idx.change} format={v => fmtPct(v).replace("+", "")} />}
               </div>
-              <div style={{ fontSize: 16, fontWeight: 550, marginTop: 9, lineHeight: 1.4, textWrap: "balance" }}>
+              <div style={{ fontSize: 16, fontWeight: 550, marginTop: 6, lineHeight: 1.4, textWrap: "balance" }}>
                 Across your {plural(idx.lifts.length, "main lift")}, {idx.label}.{away >= 2 ? ` Last trained ${fmtDate(idx.lastAt)}.` : ""}
               </div>
             </>
@@ -4405,14 +4781,15 @@ function ProgressScreen({ history, onOpenExercise, onFixUnits, start, nudge }) {
             <p style={{ fontSize: 24, fontWeight: 650, letterSpacing: "-0.02em", lineHeight: 1.25, marginTop: 6, textWrap: "balance" }}>{history.length ? "Repeat one of your main lifts and your strength trend starts here." : "Your strength trend starts with your first two workouts."}</p>
           )}
         </div>
-        {chart ? <TrendChart key={weeks} points={idx.points} tone={PROG} refY={100} format={v => `${v > 100 ? "+" : ""}${Math.round((v - 100) * 10) / 10}%`} height={190} onScrub={setScrub} /> : null}
+        {chart ? <TrendChart key={weeks} points={idx.points} tone={PROG} refY={100} format={v => `${v > 100 ? "+" : ""}${Math.round((v - 100) * 10) / 10}%`} height={chartH(0.176)} onScrub={setScrub} /> : null}
         {chart && ranges.length > 1 ? <div style={{ padding: "8px 14px 6px" }}><Segmented tone={PROG} value={weeks} onChange={w => { setWeeks(w); setScrub(null); }} options={ranges.map(([value, label]) => ({ value, label }))} /></div> : null}
       </Tile>
 
       {!history.length ? <div style={{ paddingTop: 18 }}><Empty title="Nothing to show yet" sub="Log a workout and your lifts, muscles and records fill in." action={start} /></div> : (
         <>
           {switched ? <div style={{ padding: "14px 16px 0" }}><UnitCallout n={switched} onOpen={onFixUnits} /></div> : null}
-          <LiftList history={history} weeks={weeks} onOpen={onOpenExercise} />
+          <Stuck history={history} rev={rev} onOpen={onOpenExercise} />
+          <LiftList history={history} rev={rev} weeks={weeks} onOpen={onOpenExercise} />
           <MuscleMap history={history} weeks={weeks} />
           <Work history={history} />
           <Records history={history} onOpen={onOpenExercise} />
@@ -4426,29 +4803,50 @@ function ProgressScreen({ history, onOpenExercise, onFixUnits, start, nudge }) {
 
 const dayFilter = [{ value: "all", label: "All" }, ...BASE_DAYS.map(d => ({ value: d.id, label: d.label, tone: d }))];
 
-function LiftList({ history, weeks, onOpen }) {
+// The lifts that haven't moved in a while, longest first. What to do about it is on the lift.
+function Stuck({ history, rev, onOpen }) {
+  const list = useMemo(() => stuckLifts(history), [history, rev]);
+  if (!list.length) return null;
+  return (
+    <>
+      <H2>{list.length === 1 ? "One lift is stuck" : `${list.length > 3 ? list.length : ["Two", "Three"][list.length - 2]} lifts are stuck`}</H2>
+      <div className="card num" style={{ margin: "0 16px", overflow: "hidden" }}>
+        {list.slice(0, 3).map((x, i) => {
+          const d = DAYS.find(k => k.exercises.some(e => e.name === x.name)), bw = !!(d.exercises.find(e => e.name === x.name) || {}).bw;
+          return <Row key={x.name} first={!i} lead={<DayDot day={d} size={12} />} title={shortLiftName(x.name)} sub={<span style={{ color: c.caution }}>{cap(inLb(x.weight, bw))} for {x.n} sessions</span>} onClick={() => onOpen(x.name)} style={{ minHeight: 64 }} />;
+        })}
+      </div>
+      <Foot>No new best in that time. Open one to see what to change.</Foot>
+    </>
+  );
+}
+
+function LiftList({ history, rev, weeks, onOpen }) {
   const [day, setDay] = useKept("lifts-day", "all");
   const [all, setAll] = useKept("lifts-all", false);
   const win = useMemo(() => progressWindow(history, weeks), [history, weeks]);
   const lifts = useMemo(() => trackedLifts(win.list, 1).map(l => {
     const ex = l.day.exercises.find(e => e.name === l.name) || {};
-    return { ...l, st: liftStatus(l.series), change: liftChange(l.series), jump: nextJump(history, l.name, ex.reps, !!ex.bw), cb: !!liftComeback(history, l.name), bw: !!ex.bw };
-  }), [win]);
+    return { ...l, stuck: stuckOn(history, l.name), eased: easing(history, l.name), change: liftChange(l.series), jump: nextJump(history, l.name, ex.reps, !!ex.bw), cb: !!liftComeback(history, l.name), bw: !!ex.bw };
+  }), [win, rev]);
   // Lifts with a trend to show come first
   const list = lifts.filter(l => day === "all" || l.day.id === day).sort((x, y) => (y.series.length > 1) - (x.series.length > 1));
   const shown = all || day !== "all" ? list : list.slice(0, 6);
   const line = l => {
     const to = l.jump ? (l.bw ? `BW+${l.jump.next}` : `${l.jump.next} lb`) : "";
-    if (l.st.key === "stalled") return { t: "Stalled", col: c.caution };
+    if (l.stuck) return { t: `Stuck for ${l.stuck.n} sessions`, col: c.caution };
+    if (l.eased) return { t: "10% lighter next time", col: c.ink3 };
     if (!l.cb && l.jump && l.jump.ready) return { t: `Ready for ${to}`, col: c.good };
     if (!l.cb && l.jump && l.jump.sessionsAway <= 2) return { t: `${plural(l.jump.toGo, "rep")} from ${to}`, col: c.good };
     const p = l.series[l.series.length - 1];
     return { t: `Now ${fmtSetShort(p.top, p.bw)} × ${p.topReps}`, col: c.ink3 };
   };
+  const wide = viewW() >= 400; // room for the filter beside the title
+  const chips = <Chips label="Show lifts from" options={dayFilter} value={day} onChange={setDay} style={wide ? null : { padding: "0 16px 12px", overflowX: "auto" }} />;
   return (
     <>
-      <H2 aside={win.label}>Your lifts</H2>
-      <Chips label="Show lifts from" options={dayFilter} value={day} onChange={setDay} style={{ padding: "0 16px 12px", overflowX: "auto" }} />
+      <H2 aside={wide ? chips : win.label} style={wide ? { alignItems: "center", margin: "26px 16px 10px 20px" } : null}>Your lifts</H2>
+      {wide ? null : chips}
       <div className="card" style={{ margin: "0 16px", overflow: "hidden" }}>
         {shown.map((l, i) => {
           const s = line(l);
@@ -4466,7 +4864,7 @@ function LiftList({ history, weeks, onOpen }) {
         {!list.length ? <p style={{ padding: "20px 16px", fontSize: 15, color: c.ink3 }}>No {day} lifts logged in this window.</p> : null}
         {list.length > shown.length ? <button onClick={() => setAll(true)} className="tap" style={{ ...center, width: "100%", height: 50, borderTop: `1px solid ${c.hair}`, fontSize: 15, fontWeight: 600, color: c.ink2 }}>Show all {list.length}</button> : null}
       </div>
-      <Foot>Change in estimated max: your best lately against your best at the start.</Foot>
+      <Foot>Change in estimated max {/^last/.test(win.label) ? "over the " : ""}{win.label}: your best lately against your best at the start.</Foot>
     </>
   );
 }
@@ -4486,18 +4884,23 @@ function MuscleMap({ history, weeks }) {
   const [sel, setSel] = useState(null);
   const S = mode === "strength";
   const maxPct = Math.max(8, ...MUSCLES.map(m => Math.abs(data[m].strength || 0)));
+  // Under or over the usual 10 to 20 sets a week. Abductors have no aim of their own.
+  const off = m => (m === "Abductors" ? 0 : data[m].weekly > 20 ? 1 : data[m].weekly < 9.75 ? -1 : 0);
   const mix = (col, k) => `color-mix(in srgb, ${col} ${Math.round(k * 100)}%, var(--body))`;
   const fill = m => {
     const d = data[m];
     if (S) return d.strength === null || Math.abs(d.strength) < 0.5 ? "var(--body)" : mix(d.strength > 0 ? "var(--good)" : "var(--danger)", 0.3 + 0.7 * Math.min(1, Math.abs(d.strength) / maxPct));
-    return !d.weekly ? "var(--body)" : d.weekly > 20 && m !== "Abductors" ? "var(--caution)" : mix("var(--good)", 0.2 + 0.8 * Math.min(1, d.weekly / 10));
+    return !d.weekly ? "var(--body)" : off(m) > 0 ? "var(--caution)" : mix("var(--good)", 0.2 + 0.8 * Math.min(1, d.weekly / 10));
   };
   const half = v => Math.round(v * 2) / 2;
   const text = m => (S ? (data[m].strength === null ? "–" : fmtPct(data[m].strength)) : fmtSets(half(data[m].weekly)));
-  const tone = m => (S ? (data[m].strength === null ? c.ink4 : data[m].strength > 0.5 ? c.good : data[m].strength < -0.5 ? c.danger : c.ink3) : data[m].weekly > 20 && m !== "Abductors" ? c.caution : data[m].weekly ? c.ink : c.ink4);
+  const tone = m => (S ? (data[m].strength === null ? c.ink4 : data[m].strength > 0.5 ? c.good : data[m].strength < -0.5 ? c.danger : c.ink3) : !data[m].weekly ? c.ink4 : off(m) ? c.caution : c.ink);
   const pick = m => { haptic(); setSel(sel === m ? null : m); };
   const d = sel ? data[sel] : null;
-  const words = !sel ? (S ? "Stronger green, bigger gain. Tap a muscle for the lifts behind it." : "Average over your last four training weeks. Ten or more is the usual aim.")
+  const weeksIn = trainingWeeks(history, 4).length;
+  const some = l => l.map((m, i) => (i ? m.toLowerCase() : m)).join(", ").replace(/, ([^,]*)$/, " and $1"), low = MUSCLES.filter(m => data[m].weekly && off(m) < 0), high = MUSCLES.filter(m => off(m) > 0);
+  const out = [low.length ? `${some(low)} ${low.length > 1 || /s$/.test(low[0]) ? "are" : "is"} under the usual 10 to 20 sets.` : "", high.length ? `${some(high)} ${high.length > 1 || /s$/.test(high[0]) ? "are" : "is"} over ${low.length ? "it" : "the usual 10 to 20 sets"}.` : ""].filter(Boolean).join(" ");
+  const words = !sel ? (S ? "Stronger green, bigger gain. Tap a muscle for the lifts behind it." : `${out || "Everything's in the usual range, 10 to 20 sets."} From your last ${weeksIn === 1 ? "training week" : `${weeksIn} training weeks`}.`)
     : S ? (d.lifts.length ? d.lifts.slice(0, 3).map(l => `${shortLiftName(l.name)} ${fmtPct(l.pct)}`).join(", ") + (d.lifts.length > 3 ? `, and ${d.lifts.length - 3} more` : "") : "No lift with two comparable sessions yet")
     : sel === "Abductors" ? "A small muscle, so there's no weekly aim for it" : d.weekly > 20 ? "More than most people recover from" : d.weekly >= 10 ? "In the usual 10 to 20 range" : `${plural(half(10 - d.weekly), "more set")} a week reaches 10`;
   return (
@@ -4556,16 +4959,16 @@ function Records({ history, onOpen }) {
   }, [history]);
   const count = useMemo(() => { const byId = factsFor(history); return history.reduce((n, w) => n + byId.get(w.id).prs.length, 0); }, [history]);
   if (!count) return null;
+  const tiles = list.slice(0, 10), w = tileW(), size = Math.min(46, (w - 34) / Math.max(...tiles.map(p => emsWide(overReps(p, p.bw)) + 0.62 * emsWide(` × ${p.reps}`))));
   return (
     <>
       <H2 aside={`All ${count}`} onAside={() => setAll(true)}>Latest records</H2>
       <div style={{ display: "flex", gap: 10, overflowX: "auto", scrollSnapType: "x mandatory", scrollPaddingLeft: 16, padding: "0 16px 4px", overscrollBehaviorX: "contain" }}>
-        {list.slice(0, 10).map(p => (
-          <button key={p.name} onClick={() => onOpen(p.name)} className="tap" style={{ width: 172, flexShrink: 0, scrollSnapAlign: "start", padding: "16px 16px 15px", borderRadius: 24, background: p.day.color, color: p.day.on, textAlign: "left" }}>
+        {tiles.map(p => (
+          <button key={p.name} onClick={() => onOpen(p.name)} className="tap" style={{ width: w, flexShrink: 0, scrollSnapAlign: "start", padding: "16px 16px 15px", borderRadius: 24, background: p.day.color, color: p.day.on, textAlign: "left" }}>
             <span className="clip" style={{ display: "block", fontSize: 15, fontWeight: 600 }}>{shortLiftName(p.name)}</span>
-            <span className="d" style={{ display: "block", fontSize: 46, marginTop: 30, whiteSpace: "nowrap" }}>{fmtSetShort(p.weight, p.bw)}</span>
-            <span className="d" style={{ display: "block", fontSize: 24, marginTop: 3, opacity: 0.85 }}>× {p.reps}</span>
-            <span style={{ display: "block", fontSize: 14, marginTop: 12, opacity: 0.88 }}>{fmtDate(p.t)}</span>
+            <span className="d" style={{ display: "block", fontSize: size, marginTop: 34, whiteSpace: "nowrap" }}>{overReps(p, p.bw)}<span style={{ fontSize: "0.62em", opacity: 0.85 }}> × {p.reps}</span></span>
+            <span style={{ display: "block", fontSize: 14, marginTop: 8, opacity: 0.88 }}>{fmtDate(p.t)}</span>
           </button>
         ))}
       </div>
@@ -4595,7 +4998,7 @@ function AllTime({ history, nudge }) {
   const m = useMemo(() => milestones(history), [history]), [box, seen] = useSeen();
   const roll = (id, value, ms) => (seen || ROLLED.has(id) ? <CountUp id={id} value={value} format={whole} ms={ms} /> : "0");
   const whole = v => Math.round(v).toLocaleString("en-US"), thisYear = new Date(m.since).getFullYear() === new Date().getFullYear();
-  const big = Math.min(84, (Math.min(480, window.innerWidth) - 72) / (emsWide(whole(m.vol)) + 0.02));
+  const big = Math.min(84, (Math.min(480, viewW()) - 72) / (emsWide(whole(m.vol)) + 0.02));
   const cells = [[m.n, m.n === 1 ? "workout" : "workouts"], [m.sets, m.sets === 1 ? "set" : "sets"], [m.hours, m.hours === 1 ? "hour" : "hours"]];
   return (
     <>
@@ -4635,7 +5038,7 @@ function YearTile({ history, nudge }) {
         <span style={{ display: "block", fontSize: 16, fontWeight: 550, marginTop: 15 }}>It has opinions.</span>
       </button>
       {others.length ? <div className="card" style={{ margin: "10px 16px 0", overflow: "hidden" }}>{others.map((y, i) => <Row key={y} first={!i} title={`${y} in review`} onClick={() => { haptic(); setOpen(y); }} />)}</div> : null}
-      {open ? <YearReview history={history} year={open} nudge={nudge} spot={() => tile.current && open === year ? tile.current.getBoundingClientRect() : null} onClose={() => setOpen(0)} /> : null}
+      {open ? <YearReview history={history} year={open} nudge={nudge} spot={() => tile.current && open === year ? boxOf(tile.current) : null} onClose={() => setOpen(0)} /> : null}
     </>
   );
 }
@@ -4752,11 +5155,11 @@ function MonthView({ history, day, month, first, last, dir, go, onOpen, onDelete
   };
   const sum = l => plural(l.reduce((n, w) => n + workoutSets(w), 0), "set");
   // Swipe the calendar sideways to change month
-  const onTouchStart = e => { const t = e.touches[0]; touch.current = e.touches.length === 1 ? { x: t.clientX, y: t.clientY } : null; };
+  const onTouchStart = e => { touch.current = e.touches.length === 1 ? finger(e.touches[0]) : null; };
   const onTouchEnd = e => {
-    const s = touch.current, t = e.changedTouches[0];
+    const s = touch.current, t = finger(e.changedTouches[0]);
     touch.current = null;
-    if (s && Math.abs(t.clientX - s.x) > 48 && Math.abs(t.clientX - s.x) > Math.abs(t.clientY - s.y) * 1.6) go(month - Math.sign(t.clientX - s.x));
+    if (s && Math.abs(t.x - s.x) > 48 && Math.abs(t.x - s.x) > Math.abs(t.y - s.y) * 1.6) go(month - Math.sign(t.x - s.x));
   };
   return (
     <>
@@ -4770,11 +5173,10 @@ function MonthView({ history, day, month, first, last, dir, go, onOpen, onDelete
         </div>
         <div key={month} className={dir > 0 ? "from-r" : dir < 0 ? "from-l" : undefined}><MonthGrid month={month} sessions={inMonth} day={day} byId={byId} onOpen={onOpen} onAdd={onAddPast} /></div>
       </div>
-      <Foot>Forgot to log one? Tap the day to add it.</Foot>
 
       {list.length ? (
         <>
-          <H2 aside={`${sum(list)}${recs ? `, ${plural(recs, "record")}` : ""}`} style={{ marginTop: 24 }}>{plural(list.length, "workout")}</H2>
+          <H2 aside={`${sum(list)}${recs ? `, ${plural(recs, "record")}` : ""}`} style={{ marginTop: 20 }}>{plural(list.length, "workout")}</H2>
           {weeks.map((g, i) => (
             <div key={g.t} style={{ marginTop: i ? 20 : 0 }}>
               {weeks.length > 1 ? <div className="num" style={{ display: "flex", justifyContent: "space-between", margin: "0 20px 8px", fontSize: 15 }}><h3 style={{ fontSize: 15, fontWeight: 650, color: c.ink2 }}>{span(g.t)}</h3><span style={{ fontSize: 14, color: c.ink3 }}>{g.list.length > 1 ? `${g.list.length} workouts, ` : ""}{sum(g.list)}</span></div> : null}
@@ -4787,9 +5189,9 @@ function MonthView({ history, day, month, first, last, dir, go, onOpen, onDelete
               </div>
             </div>
           ))}
-          <Foot>Swipe a workout left to delete it.</Foot>
+          <Foot>Forgot to log one? Tap its day in the calendar. To delete one, swipe it left.</Foot>
         </>
-      ) : <p style={{ fontSize: 16, color: c.ink2, textAlign: "center", margin: "26px 30px 0", lineHeight: 1.45 }}>No {day === "all" ? "" : `${day} `}workouts in {fmtMonth(monthDate(month))}.</p>}
+      ) : <p style={{ fontSize: 16, color: c.ink2, textAlign: "center", margin: "26px 30px 0", lineHeight: 1.45 }}>No {day === "all" ? "" : `${day} `}workouts in {fmtMonth(monthDate(month))}. Tap a day to add one.</p>}
     </>
   );
 }
@@ -4851,7 +5253,7 @@ function YearView({ history, day, year, onYear, onMonth }) {
           </div>
         ) : null}
       </div>
-      <div className="num" style={{ display: "flex", gap: 34, padding: "0 20px 20px" }}>
+      <div className="num" style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", padding: "0 20px 20px" }}>
         {totals.map(([v, l]) => <div key={l}><div className="d" style={{ fontSize: 38 }}>{v}</div><div style={{ fontSize: 15, color: c.ink2, marginTop: 3 }}>{l}</div></div>)}
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: "0 16px" }}>
@@ -4958,7 +5360,7 @@ function SessionScreen({ workout: w, history, onBack, onDelete, onAddTo }) {
 // other lift and the week.
 // ═══════════════════════════════════════════════════════════════════════════
 let LAST_TAP = null; // where the screen was last touched
-if (typeof window !== "undefined") window.addEventListener("pointerdown", e => { LAST_TAP = [e.clientX, e.clientY]; }, { capture: true, passive: true });
+if (typeof window !== "undefined") window.addEventListener("pointerdown", e => { const f = finger(e); LAST_TAP = [f.x, f.y]; }, { capture: true, passive: true });
 
 // The one thing to take away from it, and how the sets stood against last time
 function doneNews(w, f, day) {
@@ -4975,7 +5377,7 @@ function DoneScreen({ workout: w, history, target, onClose }) {
   const day = findDay(w.dayId) || DAYS[0], f = factsFor(history).get(w.id) || NO_FACTS;
   const [share, setShare] = useState(false);
   const [stage, setStage] = useState(() => (calmMotion() ? 2 : 0)); // 0 the color spreads, 1 it folds away, 2 it's gone
-  const tile = useRef(null), wash = useRef(null), word = useRef(null), big = Math.min(210, (Math.min(480, window.innerWidth) - 44) / (emsWide(day.label) + 0.05));
+  const tile = useRef(null), wash = useRef(null), word = useRef(null), big = Math.min(210, (Math.min(480, viewW()) - 44) / (emsWide(day.label) + 0.05));
   useEffect(() => {
     if (stage > 1) return;
     const t = setTimeout(() => setStage(stage + 1), stage ? 600 : 740);
@@ -4983,7 +5385,7 @@ function DoneScreen({ workout: w, history, target, onClose }) {
   }, [stage]);
   useLayoutEffect(() => {
     if (stage !== 1 || !wash.current) return;
-    const b = tile.current.getBoundingClientRect(), l = tile.current.firstChild.getBoundingClientRect(), W = window.innerWidth, H = window.innerHeight, set = (el, vars) => Object.entries(vars).forEach(([k, v]) => el.style.setProperty(`--${k}`, v));
+    const b = boxOf(tile.current), l = boxOf(tile.current.firstChild), W = viewW(), H = viewH(), set = (el, vars) => Object.entries(vars).forEach(([k, v]) => el.style.setProperty(`--${k}`, v));
     set(wash.current, { t: `${b.top}px`, r: `${W - b.right}px`, b: `${H - b.bottom}px`, l: `${b.left}px` });
     set(word.current, { x1: `${l.left}px`, y1: `${l.top}px`, k: 25 / big });
   }, [stage]);
@@ -4992,8 +5394,9 @@ function DoneScreen({ workout: w, history, target, onClose }) {
   const diff = name => { const l = f.lifts.find(x => x.name === name); return l && l.diff && l.diff.dir > 0 ? l.diff.text : ""; };
   const mon = mondayOf(w.startedAt), week = sessionsBetween(history, mon, addDays(mon, 7)), now = mon.getTime() === mondayOf(Date.now()).getTime();
   const [next] = milestones(history).next, [news, detail] = doneNews(w, f, day);
+  const up = w.exercises.map(ex => { const j = earnedBy(ex), bw = exIsBW(ex); return j ? { key: ex.name, name: shortLiftName(ex.name), mid: <SetText plain short w={j.from} r={j.max} bw={bw} />, big: <SetText col short w={j.to} r={j.min} bw={bw} />, color: c.good } : null; }).filter(Boolean);
   const totals = [["s", workoutSets(w), v => Math.round(v), workoutSets(w) === 1 ? "set" : "sets"], ["t", sessionMs(w), fmtDur, "time"], ["v", workoutVolume(w), fmtNum, "lb lifted"]];
-  const narrow = window.innerWidth < 400, late = i => ({ animationDelay: `${120 + i * 70}ms` }), tail = 2 + Math.min(4, f.prs.length);
+  const narrow = viewW() < 400, late = i => ({ animationDelay: `${120 + i * 70}ms` }), tail = 2 + Math.min(4, f.prs.length);
   return (
     <>
       <div role="dialog" aria-modal="true" aria-label="Workout complete" onPointerDown={stage < 2 ? () => setStage(2) : undefined} style={{ position: "fixed", inset: 0, zIndex: 950 }}>
@@ -5029,6 +5432,7 @@ function DoneScreen({ workout: w, history, target, onClose }) {
                   <div className="card rise" style={{ display: "flex", justifyContent: "space-between", gap: 14, margin: `${f.prs.length ? 10 : 22}px 16px 0`, padding: "18px 28px 17px 20px", ...late(tail) }}>
                     {totals.map(([k, v, fmt, l]) => <div key={k}><div className="d" style={{ fontSize: 40, whiteSpace: "nowrap" }}><CountUp id={`done-${w.id}-${k}`} value={v} format={fmt} ms={1300} /></div><div style={{ fontSize: 15, color: c.ink2, marginTop: 4 }}>{l}</div></div>)}
                   </div>
+                  {up.length ? <div className="rise" style={late(tail + 1)}><H2 style={{ marginTop: 28 }}>{up.length === 1 ? "One lift goes up" : `${up.length} lifts go up`}</H2><div className="card" style={{ margin: "0 16px", overflow: "hidden" }}><NumberTable heads={["Today", "Next time"]} rows={up} /></div></div> : null}
                   {rest.length ? <div className="rise" style={late(tail + 1)}><H2 style={{ marginTop: 28 }}>{f.prs.length ? "Everything else" : "Every lift"}</H2><div className="card" style={{ margin: "0 16px", overflow: "hidden" }}><NumberTable heads={["Vs last time", "Best set"]} rows={rest.map(l => liftRow(l, []))} /></div></div> : null}
                   <div className="rise" style={late(tail + 2)}>
                     <H2 aside={week >= target ? `${week} of ${target}, target hit` : `${week} of ${target}`} style={{ marginTop: 28 }}>{now ? "This week" : "That week"}</H2>
@@ -5039,7 +5443,7 @@ function DoneScreen({ workout: w, history, target, onClose }) {
                   </div>
                 </>
               ) : null}
-              <div style={{ position: "sticky", bottom: 0, zIndex: 2, marginTop: "auto", padding: "30px 16px calc(env(safe-area-inset-bottom) + 12px)", background: `linear-gradient(to top, ${c.bg} 62%, ${a(c.bg, 0)})` }}>
+              <div style={{ position: "sticky", bottom: 0, zIndex: 2, marginTop: "auto", padding: "30px 16px calc(var(--in-bottom) + 12px)", background: `linear-gradient(to top, ${c.bg} 62%, ${a(c.bg, 0)})` }}>
                 <div className={stage ? "rise" : undefined} style={{ display: "flex", gap: 8 }}>
                   <Btn kind="solid" tone={day} onClick={onClose} style={{ flex: 1, height: 58, fontSize: 18 }}>Done</Btn>
                   <Btn kind="card" label="Share" onClick={() => setShare(true)} style={{ width: 58, height: 58, padding: 0 }}><Share size={21} strokeWidth={2.1} /></Btn>
@@ -5050,9 +5454,9 @@ function DoneScreen({ workout: w, history, target, onClose }) {
           </div>
         </div>
         {stage < 2 ? (
-          <div ref={wash} aria-hidden="true" className={stage ? undefined : "flood"} style={{ position: "absolute", inset: 0, touchAction: "none", background: day.color, color: day.on, "--x": `${LAST_TAP ? LAST_TAP[0] : window.innerWidth / 2}px`, "--y": `${LAST_TAP ? LAST_TAP[1] : window.innerHeight * 0.92}px`, animation: stage ? "fold 580ms cubic-bezier(0.5, 0, 0.1, 1) forwards" : undefined }}>
+          <div ref={wash} aria-hidden="true" className={stage ? undefined : "flood"} style={{ position: "absolute", inset: 0, touchAction: "none", background: day.color, color: day.on, "--x": `${LAST_TAP ? LAST_TAP[0] : viewW() / 2}px`, "--y": `${LAST_TAP ? LAST_TAP[1] : viewH() * 0.92}px`, animation: stage ? "fold 580ms cubic-bezier(0.5, 0, 0.1, 1) forwards" : undefined }}>
             <div className={stage ? undefined : "rise"} style={{ animationDelay: "120ms" }}>
-              <span ref={word} className="d" style={{ position: "absolute", left: 0, top: 0, fontSize: big, whiteSpace: "nowrap", transformOrigin: "0 0", "--x0": `${(window.innerWidth - Math.min(480, window.innerWidth)) / 2 + 20 - 0.03 * big}px`, "--y0": `${window.innerHeight / 2 - big * 0.55}px`, transform: "translate(var(--x0), var(--y0))", animation: stage ? "tuck 580ms cubic-bezier(0.5, 0, 0.1, 1) forwards" : undefined }}>{day.label}</span>
+              <span ref={word} className="d" style={{ position: "absolute", left: 0, top: 0, fontSize: big, whiteSpace: "nowrap", transformOrigin: "0 0", "--x0": `${(viewW() - Math.min(480, viewW())) / 2 + 20 - 0.03 * big}px`, "--y0": `${viewH() / 2 - big * 0.55}px`, transform: "translate(var(--x0), var(--y0))", animation: stage ? "tuck 580ms cubic-bezier(0.5, 0, 0.1, 1) forwards" : undefined }}>{day.label}</span>
             </div>
           </div>
         ) : null}
@@ -5190,7 +5594,7 @@ function YearSplit({ r, head, line, tight }) {
       {r.split.map(({ day: d, n }, i) => {
         const first = !i, last = i === r.split.length - 1;
         return (
-          <div key={d.id} style={{ flex: `${Math.max(n, r.sessions / 8)} 1 0`, minHeight: first ? `calc(${barTop} + ${size + 118}px)` : last ? `calc(env(safe-area-inset-bottom) + ${size + 112}px)` : size + 24, background: d.color, color: d.on }}>
+          <div key={d.id} style={{ flex: `${Math.max(n, r.sessions / 8)} 1 0`, minHeight: first ? `calc(${barTop} + ${size + 118}px)` : last ? `calc(var(--in-bottom) + ${size + 112}px)` : size + 24, background: d.color, color: d.on }}>
             <div style={{ ...pageCol, display: "flex", flexDirection: "column", justifyContent: last ? "flex-start" : first ? "flex-end" : "center", padding: `${first ? pageTop : last ? "20px" : "0px"} 24px ${last ? pageEnd : first ? "14px" : "0px"}` }}>
               {first ? <div style={{ marginBottom: "auto" }}>{head}</div> : null}
               <div className="d" style={{ display: "flex", justifyContent: "space-between", ...bigType(size, 0.95), marginLeft: -0.03 * size }}>
@@ -5206,7 +5610,7 @@ function YearSplit({ r, head, line, tight }) {
   );
 }
 
-const pageTop = `calc(${barTop} + 60px)`, pageEnd = "calc(env(safe-area-inset-bottom) + 26px)";
+const pageTop = `calc(${barTop} + 60px)`, pageEnd = "calc(var(--in-bottom) + 26px)";
 const pageCol = { width: "100%", maxWidth: 480, height: "100%", margin: "0 auto" };
 
 // The pages this year has enough in it for: { id, tone, head, line, late, Body }. Each
@@ -5229,8 +5633,8 @@ function yearPages(r, nudge) {
 function YearPage({ p, r, k, onShare, onDone }) {
   const [ref, room] = useRoom();
   const head = <h2 className="fade" style={{ fontSize: 21, fontWeight: 650, letterSpacing: "-0.02em", lineHeight: 1.25 }}>{p.head}{p.sub ? <span style={{ display: "block", fontSize: 16, fontWeight: 550, letterSpacing: "-0.01em", marginTop: 2, opacity: 0.85 }}>{p.sub}</span> : null}</h2>;
-  const line = <p className="d rise" style={{ fontSize: Math.min(33, window.innerWidth * 0.077), lineHeight: 1.04, textWrap: "balance", minHeight: p.last ? 0 : 62, display: "flex", alignItems: "flex-end", paddingRight: p.last ? 0 : 82, animationDelay: `${p.late}ms` }}><span>{p.line}</span></p>;
-  if (p.whole) return <p.Body r={r} k={k} head={head} line={line} tight={window.innerHeight < 720} />;
+  const line = <p className="d rise" style={{ fontSize: Math.min(33, viewW() * 0.077), lineHeight: 1.04, textWrap: "balance", minHeight: p.last ? 0 : 62, display: "flex", alignItems: "flex-end", paddingRight: p.last ? 0 : 82, animationDelay: `${p.late}ms` }}><span>{p.line}</span></p>;
+  if (p.whole) return <p.Body r={r} k={k} head={head} line={line} tight={viewH() < 720} />;
   return (
     <div className="num" style={{ ...pageCol, display: "flex", flexDirection: "column", padding: `${pageTop} 24px ${pageEnd}` }}>
       {head}
@@ -5256,7 +5660,7 @@ function YearReview({ history, year, nudge, spot, onClose }) {
   const root = useRef(null), shade = useRef(null), touch = useRef(null), closing = useRef(false), gone = useRef(false);
   const [share, setShare] = useState(false);
   useStillPage();
-  const hole = () => { const b = spot && spot(), W = window.innerWidth, H = window.innerHeight; return b && b.bottom > 0 && b.top < H ? `inset(${b.top}px ${W - b.right}px ${H - b.bottom}px ${b.left}px round 26px)` : `inset(${H / 2}px ${W / 2}px ${H / 2}px ${W / 2}px round 26px)`; };
+  const hole = () => { const b = spot && spot(), W = viewW(), H = viewH(); return b && b.bottom > 0 && b.top < H ? `inset(${b.top}px ${W - b.right}px ${H - b.bottom}px ${b.left}px round 26px)` : `inset(${H / 2}px ${W / 2}px ${H / 2}px ${W / 2}px round 26px)`; };
   useLayoutEffect(() => { if (!calmMotion() && root.current.animate) root.current.animate([{ clipPath: hole() }, { clipPath: "inset(0px 0px 0px 0px round 0px)" }], { duration: 520, easing: "cubic-bezier(0.3, 0.9, 0.2, 1)" }); }, []);
   // The phone's status bar takes the page's color
   useEffect(() => {
@@ -5288,8 +5692,8 @@ function YearReview({ history, year, nudge, spot, onClose }) {
     const key = e => {
       if (share) return;
       if (e.key === "Escape") close();
-      else if (e.key === "ArrowRight") turn(1, window.innerWidth, window.innerHeight);
-      else if (e.key === "ArrowLeft") turn(-1, 0, window.innerHeight);
+      else if (e.key === "ArrowRight") turn(1, viewW(), viewH());
+      else if (e.key === "ArrowLeft") turn(-1, 0, viewH());
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
@@ -5304,30 +5708,30 @@ function YearReview({ history, year, nudge, spot, onClose }) {
   const move = e => {
     const t = touch.current;
     if (!t || closing.current) return;
-    const dx = e.clientX - t.x, dy = e.clientY - t.y, now = performance.now();
+    const f = finger(e), dx = f.x - t.x, dy = f.y - t.y, now = performance.now();
     if (!t.way) { if (Math.hypot(dx, dy) < 8) return; t.way = Math.abs(dy) > Math.abs(dx) ? "y" : "x"; try { root.current.setPointerCapture(e.pointerId); } catch {} }
-    t.v = t.v * 0.5 + ((e.clientY - t.last) / Math.max(1, now - t.at)) * 0.5;
-    t.last = e.clientY;
+    t.v = t.v * 0.5 + ((f.y - t.last) / Math.max(1, now - t.at)) * 0.5;
+    t.last = f.y;
     t.at = now;
     hold(t.way === "x" ? dx : 0, t.way === "y" ? dy : 0);
   };
   const up = e => {
-    const t = touch.current, W = window.innerWidth;
+    const t = touch.current, W = viewW(), f = finger(e);
     touch.current = null;
     if (!t || closing.current) return;
-    const dx = e.clientX - t.x, dy = e.clientY - t.y;
+    const dx = f.x - t.x, dy = f.y - t.y;
     if (e.type === "pointercancel") { hold(0, 0, 440); return; }
     if (t.way === "y" && dy > 0 && (dy > 110 || (dy > 24 && t.v > 0.55))) { close(); return; }
     if (t.way) hold(0, 0, 440);
-    if (t.way === "x" && Math.abs(dx) > 36) turn(dx < 0 ? 1 : -1, dx < 0 ? W : 0, e.clientY);
-    else if (!t.way) turn(e.clientX < W * 0.28 ? -1 : 1, e.clientX, e.clientY);
+    if (t.way === "x" && Math.abs(dx) > 36) turn(dx < 0 ? 1 : -1, dx < 0 ? W : 0, f.y);
+    else if (!t.way) turn(f.x < W * 0.28 ? -1 : 1, f.x, f.y);
   };
   const end = p.end || p.tone;
   return (
     <>
       <div
         ref={root} role="dialog" aria-modal="true" aria-label={`${year} in review`} tabIndex={-1} data-pull=""
-        onPointerDown={e => { touch.current = e.target.closest("button") ? null : { x: e.clientX, y: e.clientY, last: e.clientY, at: performance.now(), v: 0 }; }} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
+        onPointerDown={e => { const f = finger(e); touch.current = e.target.closest("button") ? null : { x: f.x, y: f.y, last: f.y, at: performance.now(), v: 0 }; }} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
         style={{ position: "fixed", inset: 0, zIndex: 950, overflow: "hidden", touchAction: "none", userSelect: "none", WebkitUserSelect: "none", cursor: "default", outline: "none", background: PROG.color }}
       >
         {seen.map(s => {
@@ -5345,7 +5749,7 @@ function YearReview({ history, year, nudge, spot, onClose }) {
         </div>
         <div className="fade" style={{ position: "absolute", left: 0, right: 0, bottom: 0, pointerEvents: "none", animationDelay: "420ms" }}>
           <div style={{ ...pageCol, height: "auto", display: "flex", justifyContent: "flex-end", padding: `0 24px ${pageEnd}` }}>
-            <button aria-label="Next" disabled={!!p.last} className="tap" onClick={e => { const b = e.currentTarget.getBoundingClientRect(); turn(1, b.left + b.width / 2, b.top + b.height / 2); }} style={{ ...center, width: 62, height: 62, borderRadius: 99, background: "#fff", color: end.deep, pointerEvents: p.last ? "none" : "auto", transition: "opacity 240ms ease, transform 240ms ease, color 300ms ease", opacity: p.last ? 0 : 1, transform: p.last ? "scale(0.4)" : undefined }}><ChevronRight size={28} strokeWidth={2.6} style={{ marginLeft: 2 }} /></button>
+            <button aria-label="Next" disabled={!!p.last} className="tap" onClick={e => { const b = boxOf(e.currentTarget); turn(1, b.left + b.width / 2, b.top + b.height / 2); }} style={{ ...center, width: 62, height: 62, borderRadius: 99, background: "#fff", color: end.deep, pointerEvents: p.last ? "none" : "auto", transition: "opacity 240ms ease, transform 240ms ease, color 300ms ease", opacity: p.last ? 0 : 1, transform: p.last ? "scale(0.4)" : undefined }}><ChevronRight size={28} strokeWidth={2.6} style={{ marginLeft: 2 }} /></button>
           </div>
         </div>
         <div ref={shade} aria-hidden="true" style={{ position: "absolute", inset: 0, background: PROG.color, opacity: 0, pointerEvents: "none" }} />
@@ -5487,7 +5891,7 @@ function ShareSheet({ spec, onClose, z }) {
   return (
     <Sheet title="Share" onClose={onClose} z={z}>
       <div style={{ ...center }}>
-        <div style={{ height: "min(56vh, 520px)", aspectRatio: "9 / 16", borderRadius: 22, overflow: "hidden", background: panelOf(spec.tone).bg }}>
+        <div style={{ height: "min(calc(var(--tall) * 0.56), 520px)", aspectRatio: "9 / 16", borderRadius: 22, overflow: "hidden", background: panelOf(spec.tone).bg }}>
           {img ? <img src={img.url} alt={`${spec.title} share card`} className="fade" style={{ width: "100%", height: "100%", display: "block" }} /> : null}
         </div>
       </div>
@@ -5508,7 +5912,8 @@ function SetupScreen({
   const [name, setName] = useState(SETTINGS.name || "");
   const [weigh, setWeigh] = useState(false);
   const [bin, setBin] = useState(false);
-  const [askRir, setAskRir] = useState(SETTINGS.askRir !== false);
+  const [on, setOn] = useState({ askRir: SETTINGS.askRir !== false, chime: SETTINGS.chime !== false });
+  const flip = k => { haptic(); saveSettings({ [k]: !on[k] }); setOn({ ...on, [k]: !on[k] }); if (k === "chime" && !on.chime) { wakeSound(); setTimeout(chime, 150); } };
   const [saved, setSaved] = useState(null); // "text" | "backup", for a moment after saving
   const done = what => { setSaved(what); setTimeout(() => setSaved(null), 2500); };
   const saveName = () => { const v = name.trim().slice(0, 24); setName(v); if (v !== (SETTINGS.name || "")) saveSettings({ name: v }); };
@@ -5531,8 +5936,8 @@ function SetupScreen({
           <span style={label}>Workouts a week</span>
           <span style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 10 }}>
             <span className="d" style={{ flex: 1, fontSize: 46 }}>{target}</span>
-            <RoundBtn label="Lower weekly target" onClick={() => { haptic(); onTargetChange(target - 1); }} style={{ opacity: target <= 1 ? 0.4 : 1 }}><Minus size={19} strokeWidth={2.6} /></RoundBtn>
-            <RoundBtn label="Raise weekly target" onClick={() => { haptic(); onTargetChange(target + 1); }} style={{ opacity: target >= 7 ? 0.4 : 1 }}><Plus size={19} strokeWidth={2.6} /></RoundBtn>
+            <RoundBtn tick label="Lower weekly target" onClick={() => { haptic(); onTargetChange(target - 1); }} style={{ opacity: target <= 1 ? 0.4 : 1 }}><Minus size={19} strokeWidth={2.6} /></RoundBtn>
+            <RoundBtn tick label="Raise weekly target" onClick={() => { haptic(); onTargetChange(target + 1); }} style={{ opacity: target >= 7 ? 0.4 : 1 }}><Plus size={19} strokeWidth={2.6} /></RoundBtn>
           </span>
         </div>
       </div>
@@ -5549,7 +5954,8 @@ function SetupScreen({
 
       <H2>While you train</H2>
       <div className="card" style={{ margin: "0 16px", overflow: "hidden" }}>
-        <Row first title="Ask for reps left" sub="After each set, how many more you had in you" chevron={false} label={`Ask for reps left, ${askRir ? "on" : "off"}`} onClick={() => { haptic(); saveSettings({ askRir: !askRir }); setAskRir(!askRir); }}><Switch on={askRir} /></Row>
+        <Row first title="Chime when rest is up" sub="Plays over your music. Silent mode mutes it." chevron={false} label={`Chime when rest is up, ${on.chime ? "on" : "off"}`} tick onClick={() => flip("chime")}><Switch on={on.chime} /></Row>
+        <Row title="Ask for reps left" sub="After each set, how many more you had in you" chevron={false} label={`Ask for reps left, ${on.askRir ? "on" : "off"}`} tick onClick={() => flip("askRir")}><Switch on={on.askRir} /></Row>
       </div>
 
       <H2>Appearance</H2>
@@ -5639,10 +6045,10 @@ function RoutineScreen({ day, isCustom, onChange, onRename, onReset, onUndo, onB
   };
   const grip = i => ({
     "data-grip": "",
-    onPointerDown: e => { e.preventDefault(); try { e.currentTarget.setPointerCapture(e.pointerId); } catch {} haptic(); y0.current = e.clientY; setDrag({ from: i, dy: 0, to: i }); },
+    onPointerDown: e => { e.preventDefault(); try { e.currentTarget.setPointerCapture(e.pointerId); } catch {} haptic(); y0.current = finger(e).y; setDrag({ from: i, dy: 0, to: i }); },
     onPointerMove: e => {
       if (!drag) return;
-      const dy = Math.max(-drag.from * ROW_H, Math.min((list.length - 1 - drag.from) * ROW_H, e.clientY - y0.current));
+      const dy = Math.max(-drag.from * ROW_H, Math.min((list.length - 1 - drag.from) * ROW_H, finger(e).y - y0.current));
       const to = Math.round(drag.from + dy / ROW_H);
       if (to !== drag.to) haptic();
       setDrag({ ...drag, dy, to });
@@ -5694,7 +6100,7 @@ function LiftSetupSheet({ ex, tone, onUpdate, onRename, onRemove, onClose }) {
     <div style={{ padding: "14px 16px 16px", borderTop: `1px solid ${c.hair}` }}>
       <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 10 }}>{label}</div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-        {(opts.includes(value) ? opts : [...opts, value]).map(o => <button key={o} onClick={() => { haptic(); onUpdate({ [key]: o }); }} aria-pressed={value === o} className="tap num" style={{ height: 40, padding: "0 15px", borderRadius: 99, fontSize: 15, fontWeight: 600, background: value === o ? tone.color : c.sunken, color: value === o ? tone.on : c.ink2 }}>{o}</button>)}
+        {(opts.includes(value) ? opts : [...opts, value]).map(o => <button key={o} onClick={() => { haptic(); onUpdate({ [key]: o }); }} aria-pressed={value === o} className="tap num" style={{ position: "relative", height: 40, padding: "0 15px", borderRadius: 99, fontSize: 15, fontWeight: 600, background: value === o ? tone.color : c.sunken, color: value === o ? tone.on : c.ink2 }}>{o}<Tick /></button>)}
       </div>
     </div>
   );
@@ -5705,7 +6111,7 @@ function LiftSetupSheet({ ex, tone, onUpdate, onRename, onRemove, onClose }) {
         <Row title="Sets"><Stepper label="sets" value={Number(ex.sets) || 3} min={1} max={8} onChange={n => onUpdate({ sets: n })} /></Row>
         {choices("Reps", REP_OPTIONS, ex.reps, "reps")}
         {choices("Rest", REST_OPTIONS, ex.rest, "rest")}
-        <Row title="Bodyweight lift" sub="You log only the weight you add" chevron={false} label={`Bodyweight lift, ${ex.bw ? "on" : "off"}`} onClick={() => { haptic(); onUpdate({ bw: ex.bw ? undefined : true }); }}><Switch on={!!ex.bw} /></Row>
+        <Row tick title="Bodyweight lift" sub="You log only the weight you add" chevron={false} label={`Bodyweight lift, ${ex.bw ? "on" : "off"}`} onClick={() => { haptic(); onUpdate({ bw: ex.bw ? undefined : true }); }}><Switch on={!!ex.bw} /></Row>
       </div>
       <Foot style={{ margin: "10px 8px 0" }}>Renaming keeps all of its history.</Foot>
       <Btn kind="solid" tone={tone} onClick={onClose} style={{ marginTop: 16 }}>Done</Btn>
@@ -5726,6 +6132,8 @@ function resolveTheme(pref) {
 }
 
 export default function App() {
+  useUpright();
+  useSideScroll();
   const [screen, setScreen] = useState("home");
   const [tab, setTab] = useState("home");
   const [active, setActive] = useState(null); // the open workout you were in last
@@ -5740,6 +6148,7 @@ export default function App() {
   const [bodyweight, setBodyweight] = useState(CURRENT_BW);
   const [target, setTarget] = useState(3);
   const [rest, setRest] = useState(null); // { endsAt, name } — survives leaving the workout screen
+  const [lift, setLift] = useState(null); // the lift you were on, to come back to
   const [notes, setNotes] = useState({});
   const [themePref, setThemePref] = useState("system");
   const [theme, setTheme] = useState(() => resolveTheme("system"));
@@ -5823,6 +6232,7 @@ export default function App() {
   }
   function startRest(seconds, name) {
     if (!seconds) return;
+    wakeSound();
     setRest({ endsAt: Date.now() + seconds * 1000, name });
   }
   function adjustRest(delta) {
@@ -5837,6 +6247,8 @@ export default function App() {
         setDeleted(gone);
         setHistory(workouts);
         setActive(act);
+        const place = lastPlace(act);
+        if (place) { setLift(place.lift); setRest(place.rest); if (place.on) setScreen("workout"); }
         setParked(open);
         setBodyweight(CURRENT_BW);
         setTarget(Number(SETTINGS.target) || 3);
@@ -5848,6 +6260,19 @@ export default function App() {
       .finally(() => { if (mounted) setLoading(false); });
     return () => { mounted = false; };
   }, []);
+
+  useEffect(() => { if (!loading) savePlace(active && isLive(active) ? { id: active.id, lift, rest, on: screen === "workout" } : null); }, [loading, active && active.id, lift, rest, screen]);
+  // Rest is up: a chime, if you're looking at the app and it's on time
+  useEffect(() => {
+    const ms = rest ? rest.endsAt - Date.now() : 0;
+    if (!rest) hush();
+    if (ms <= 0) return;
+    const t = setTimeout(() => { if (document.visibilityState === "visible" && Date.now() - rest.endsAt < 1500) chime(); }, ms);
+    return () => clearTimeout(t);
+  }, [rest]);
+
+  // With sw.js next to the page, the app also opens with no signal. Without it, nothing changes.
+  useEffect(() => { try { if (window.top === window && window.isSecureContext && navigator.serviceWorker) navigator.serviceWorker.register("/sw.js").catch(() => {}); } catch {} }, []);
 
   // Some previews block built-in fonts; then get the same face from Google Fonts
   useEffect(() => {
@@ -5908,6 +6333,7 @@ export default function App() {
       cancelSave();
       const others = openList.filter(x => x.id !== w.id && x.id !== drop);
       setRest(null);
+      setLift(null);
       setParked(others);
       saveOpen(others);
       setActive(w);
@@ -6171,6 +6597,8 @@ export default function App() {
       bars: moveKey(SETTINGS.bars),
       steps: moveKey(SETTINGS.steps),
       goals: moveKey(SETTINGS.goals),
+      eased: moveKey(SETTINGS.eased),
+      held: moveKey(SETTINGS.held),
     });
     setNotes(SETTINGS.notes || {});
     const newList = history.map(normalizeWorkout);
@@ -6192,7 +6620,7 @@ export default function App() {
   const exportForClaude = () => shareOrDownload(claudeText(), `training-log-${ymd(Date.now())}.txt`);
   const backUp = () => exportBackup(history, openList);
 
-  if (loading) return <div className="full" style={{ background: c.bg }} role="status" aria-label="Loading"><GlobalCSS /></div>;
+  if (loading) return <div className="full stage" style={{ background: c.bg }} role="status" aria-label="Loading"><GlobalCSS /></div>;
 
   // The three tab screens, reused as the backdrop while swiping back
   const now = openList.find(isTodays) || null, next = nextDay([...openList, ...history].sort(newestFirst));
@@ -6216,7 +6644,7 @@ export default function App() {
       />
     )
     : t === "history" ? <HistoryScreen start={startAction} history={log} onOpen={openSession} onDelete={deleteWorkout} onAddPast={addPast} />
-    : <ProgressScreen start={startAction} nudge={openList.length ? `${nameOf(openList[0])} is still open.` : `${findDay(next).label} is up next.`} history={log} onOpenExercise={openExercise} onFixUnits={() => setUnitSheet(true)} />
+    : <ProgressScreen start={startAction} nudge={openList.length ? `${nameOf(openList[0])} is still open.` : `${findDay(next).label} is up next.`} history={log} rev={routineVersion} onOpenExercise={openExercise} onFixUnits={() => setUnitSheet(true)} />
   );
   const detailEl = detailWorkout ? <SessionScreen key={detailWorkout.id} workout={detailWorkout} history={log} onBack={popBack} onDelete={w => popBack(() => deleteWorkout(w))} onAddTo={addTo} /> : null;
 
@@ -6243,11 +6671,11 @@ export default function App() {
     />
   );
   return (
-    <div className="full" style={{ background: c.bg, color: c.ink, overflowX: "clip" }}>
+    <div className="full stage" style={{ background: c.bg, color: c.ink, overflowX: "clip" }}>
       <GlobalCSS />
       {isTab ? (
         <Page key="tabs">
-          <div className="full" style={{ maxWidth: 480, margin: "0 auto", paddingBottom: "calc(env(safe-area-inset-bottom) + 108px)" }}>
+          <div className="full" style={{ maxWidth: 480, margin: "0 auto", paddingBottom: "calc(var(--in-bottom) + 108px)" }}>
             <div key={screen} className={tabbed.current || undefined}>{tabEl(screen)}</div>
           </div>
         </Page>
@@ -6256,7 +6684,7 @@ export default function App() {
           <Page own={screen === "workout" || screen === "past"}><div className="full" aria-hidden={summary ? "true" : undefined} style={{ maxWidth: 480, margin: "0 auto" }}>
             {screen === "workout" && onPage ? (
               <WorkoutScreen
-                key={onPage.id} workout={onPage} history={prior} bodyweight={bodyweight} onBodyweightChange={updateBodyweight}
+                key={onPage.id} workout={onPage} first={lift && onPage.exercises.some(e => e.name === lift && !isExerciseDone(e)) ? lift : null} onLift={setLift} history={prior} bodyweight={bodyweight} onBodyweightChange={updateBodyweight}
                 notes={notes} onNoteChange={updateNote}
                 rest={rest} onStartRest={startRest} onAdjustRest={adjustRest} onClearRest={() => setRest(null)}
                 onUpdate={updateActive} onUndo={undoIn(onPage.id)} onFinish={() => finishWorkout(onPage)} onDiscard={() => discardWorkout(onPage)} onBack={popBack}
@@ -6286,7 +6714,7 @@ export default function App() {
               />
             ) : null}
             {screen === "setup" ? setupEl : null}
-            {screen === "exercise" && exerciseName ? <LiftScreen key={exerciseName} name={exerciseName} history={log} onBack={popBack} onFixUnits={() => setUnitSheet(true)} /> : null}
+            {screen === "exercise" && exerciseName ? <LiftScreen key={exerciseName} name={exerciseName} history={log} onBack={popBack} onFixUnits={() => setUnitSheet(true)} onTarget={() => setRoutineVersion(v => v + 1)} /> : null}
           </div></Page>
         </SwipeBack>
       )}
